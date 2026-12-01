@@ -6,7 +6,9 @@
     "embedding_method": "maccs",
     "embedding_dim": 167,
     "molecule_count": 1358976,
-    "deepscatter_orders": ["ranked", "shuffled"]
+    "deepscatter_orders": [
+      "ranked"
+    ]
   },
   {
     "id": 3,
@@ -15,6 +17,20 @@
     "embedding_method": "maccs",
     "embedding_dim": 167,
     "molecule_count": 249455,
-    "deepscatter_orders": ["ranked", "shuffled"]
+    "deepscatter_orders": [
+      "ranked",
+      "shuffled"
+    ]
+  },
+  {
+    "id": 4,
+    "slug": "pubchem9m",
+    "name": "PubChem (~9M)",
+    "embedding_method": "maccs",
+    "embedding_dim": 167,
+    "molecule_count": 8999908,
+    "deepscatter_orders": [
+      "ranked"
+    ]
   }
 ]

@@ -1,0 +1,26 @@
+{
+  "slug": "pubchem9m",
+  "order": "ranked",
+  "seed": null,
+  "tile_size": 50000,
+  "include_smiles": true,
+  "built_at": "2026-12-01T16:44:25.833053+00:00",
+  "count": 8999908,
+  "max_rank": 8999908,
+  "bounds": {
+    "min_x": -162.72451782226562,
+    "max_x": 128.24334716796875,
+    "min_y": -206.87649536132812,
+    "max_y": 157.85333251953125
+  },
+  "columns": [
+    "x",
+    "y",
+    "id",
+    "rank",
+    "smiles"
+  ],
+  "source_url_path": "/deepscatter/pubchem9m/ranked",
+  "deepscatter_only": true,
+  "notes": "Deepscatter-only import (no Postgres molecule rows)."
+}
