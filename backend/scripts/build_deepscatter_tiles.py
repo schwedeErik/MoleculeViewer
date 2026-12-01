@@ -55,12 +55,20 @@ def _psycopg_url(url: str) -> str:
 
 
 def _resolve_quadfeather() -> list[str]:
-    """Return argv prefix to invoke quadfeather."""
+    """Return argv prefix to invoke quadfeather.
+
+    Prefer the console script next to the running interpreter, so the venv's
+    quadfeather is found even when the venv is not activated (``PATH`` then
+    lacks ``.venv/bin``). quadfeather has no ``__main__``, so ``python -m
+    quadfeather`` does not work; the last fallback calls its CLI entry point.
+    """
+    beside = Path(sys.executable).parent / "quadfeather"
+    if beside.is_file():
+        return [str(beside)]
     which = shutil.which("quadfeather")
     if which:
         return [which]
-    # Fallback: python -m quadfeather (if installed as module)
-    return [sys.executable, "-m", "quadfeather"]
+    return [sys.executable, "-c", "from quadfeather.tiler import cli; cli()"]
 
 
 def export_from_db(
