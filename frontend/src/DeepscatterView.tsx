@@ -585,8 +585,10 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
     onTouchStart: (e) => e.stopPropagation()
   };
 
+  // Draw from the tile SMILES when present: Deepscatter-only datasets have no
+  // Postgres rows, so the backend structure endpoint would return 404.
   const selectedStructureUrl =
-    selected && selected.id > 0 && datasetSlug
+    selected && selected.id > 0 && datasetSlug && !selected.smiles
       ? structureSvgUrl(datasetSlug, selected.id, DETAIL_IMG_W, DETAIL_IMG_H)
       : null;
 
@@ -790,7 +792,11 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
           <MoleculeTooltip
             key={hover.id}
             hover={hover}
-            structureUrl={structureSvgUrl(datasetSlug, hover.id, TOOLTIP_IMG_W, TOOLTIP_IMG_H)}
+            structureUrl={
+              hover.smiles?.trim()
+                ? null
+                : structureSvgUrl(datasetSlug, hover.id, TOOLTIP_IMG_W, TOOLTIP_IMG_H)
+            }
             areaWidth={mapAreaRef.current?.clientWidth ?? 0}
             areaHeight={mapAreaRef.current?.clientHeight ?? 0}
           />
