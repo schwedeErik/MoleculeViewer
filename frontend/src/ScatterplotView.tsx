@@ -14,6 +14,7 @@ import {
 import { MoleculeMVTLayer } from './MoleculeMVTLayer';
 import { visibleTileOutlines } from './tileGrid';
 import type { DatasetInfo } from './types';
+import { LEGAL_FOOTER_HEIGHT } from './LegalFooter';
 
 /** Radius in map coordinate units (degrees here); scales with zoom automatically. */
 function pointRadiusFromBounds(bounds: {
@@ -110,7 +111,7 @@ export function ScatterplotView({ onBack }: ScatterplotViewProps) {
         );
 
         const width = window.innerWidth;
-        const height = Math.max(window.innerHeight - 48, 1);
+        const height = Math.max(window.innerHeight - 48 - LEGAL_FOOTER_HEIGHT, 1);
         const vp = new WebMercatorViewport({ width, height });
         const fitted = vp.fitBounds(
           [
@@ -136,7 +137,7 @@ export function ScatterplotView({ onBack }: ScatterplotViewProps) {
   const tileOutlines = useMemo(() => {
     if (!showTileGrid) return [];
     const width = window.innerWidth;
-    const height = Math.max(window.innerHeight - 48, 1);
+    const height = Math.max(window.innerHeight - 48 - LEGAL_FOOTER_HEIGHT, 1);
     const vp = new WebMercatorViewport({
       width,
       height,

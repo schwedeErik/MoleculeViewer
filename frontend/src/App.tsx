@@ -2,11 +2,23 @@ import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { isStatic, loadDatasetsCatalog } from './config';
 import { DatasetUpload } from './DatasetUpload';
 import { DeepscatterView } from './DeepscatterView';
+import { LegalFooter } from './LegalFooter';
 import { ScatterplotView } from './ScatterplotView';
 import { useAppStore } from './store';
 import { embeddingMethodLabel, type DatasetInfo } from './types';
 
 export function App() {
+  return (
+    <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+      <main style={{ flex: '1 1 auto', minHeight: 0, overflow: 'auto', position: 'relative' }}>
+        <AppScreens />
+      </main>
+      <LegalFooter />
+    </div>
+  );
+}
+
+function AppScreens() {
   const apiBase = useAppStore((s) => s.apiBase);
   const datasetSlug = useAppStore((s) => s.datasetSlug);
   const setDatasetSlug = useAppStore((s) => s.setDatasetSlug);
