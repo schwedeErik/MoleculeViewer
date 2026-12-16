@@ -5,9 +5,8 @@ export type Theme = 'light' | 'dark';
 const STORAGE_KEY = 'chemmaps-theme';
 const listeners = new Set<() => void>();
 
-function systemTheme(): Theme {
-  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-}
+/** Theme until the person picks one with the switch. */
+const DEFAULT_THEME: Theme = 'dark';
 
 function storedTheme(): Theme | null {
   try {
@@ -19,7 +18,7 @@ function storedTheme(): Theme | null {
 }
 
 let current: Theme =
-  (document.documentElement.dataset.theme as Theme | undefined) ?? storedTheme() ?? systemTheme();
+  (document.documentElement.dataset.theme as Theme | undefined) ?? storedTheme() ?? DEFAULT_THEME;
 
 function apply(theme: Theme) {
   current = theme;
@@ -28,11 +27,6 @@ function apply(theme: Theme) {
 }
 
 apply(current);
-
-// Follow the system setting until the person picks a theme themselves.
-window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener('change', () => {
-  if (!storedTheme()) apply(systemTheme());
-});
 
 export function setTheme(theme: Theme) {
   try {
