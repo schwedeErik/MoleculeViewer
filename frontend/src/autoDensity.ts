@@ -51,6 +51,7 @@ type Tile = {
   record_batch: { numRows: number; getChild(name: string): Column };
 };
 type Renderer = {
+  canvas?: HTMLCanvasElement;
   max_ix: number;
   width: number;
   height: number;
@@ -63,7 +64,13 @@ type Renderer = {
   dataset: { highest_known_ix?: number; map<T>(cb: (t: Tile) => T): T[] };
 };
 
-export type AutoPrefs = { point_size: number; alpha: number; max_points?: number };
+export type AutoPrefs = {
+  point_size: number;
+  alpha: number;
+  max_points?: number;
+  /** Loaded molecules currently inside the viewport (estimate when sampled). */
+  in_view: number;
+};
 
 /** A sample of the map's points (the root tile), used to estimate what share is in view. */
 export type Sample = { x: Float32Array; y: Float32Array };
@@ -89,8 +96,11 @@ export function computeAutoPrefs(
 ): AutoPrefs | null {
   const r = (plot as { _renderer?: Renderer })?._renderer;
   if (!r?.zoom || !r.dataset) return null;
-  const width = r.width;
-  const height = r.height;
+  // The WebGL canvas may be drawn at a higher resolution than its CSS size
+  // (see enableHiDpiCanvas); the viewport and bins are measured in CSS px.
+  const scale = r.canvas?.clientWidth ? r.canvas.width / r.canvas.clientWidth : 1;
+  const width = r.width / scale;
+  const height = r.height / scale;
   const corners = r.zoom.current_corners();
   if (!corners || !width || !height) return null;
   const { x_, y_ } = r.zoom.scales();
@@ -120,6 +130,7 @@ export function computeAutoPrefs(
   const cellWeight = new Float32Array(cols * rows); // Σ multiplier² per cell
   const logMax = Math.log(Math.max(2, maxRank));
   let sumM2 = 0;
+  let inView = 0;
 
   for (const t of tiles) {
     const b = t.record_batch;
@@ -137,6 +148,7 @@ export function computeAutoPrefs(
       const m2 = m * m * stride;
       cellWeight[Math.floor(py / CELL) * cols + Math.floor(px / CELL)] += m2;
       sumM2 += m2;
+      inView += stride;
     }
   }
   if (sumM2 === 0) return null;
@@ -162,7 +174,8 @@ export function computeAutoPrefs(
   const opacity = Math.min(MAX_OPACITY, Math.max(MIN_OPACITY, 2 / Math.max(1e-6, depth90)));
 
   const sizeAdjust = Math.exp(Math.log(k) * ZOOM_BALANCE);
-  const pointSize = (d * dpr) / sizeAdjust;
+  // gl_PointSize is in canvas pixels.
+  const pointSize = (d * scale) / sizeAdjust;
 
   const maxPoints = budget ? maxPointsFor(budget.points, budget.sample, xlo, xhi, ylo, yhi, k) : undefined;
   // Deepscatter's max_ix follows max_points (max_points · k² / zoom_adjust²);
@@ -172,7 +185,8 @@ export function computeAutoPrefs(
   return {
     point_size: pointSize,
     alpha: alphaPrefFor(r, opacity, pointSize, k, dpr, nextMaxIx),
-    max_points: maxPoints
+    max_points: maxPoints,
+    in_view: inView
   };
 }
 
@@ -237,4 +251,55 @@ export function initialMaxPoints(
   );
   const sizeAdjust = Math.exp(Math.log(k) * ZOOM_BALANCE);
   return (points * sizeAdjust * sizeAdjust) / (k * k);
+}
+
+/** Highest canvas resolution used for the map; 3× phone screens are capped to save GPU memory. */
+const MAX_RENDER_SCALE = 2;
+
+/**
+ * Deepscatter 2.x sizes its WebGL canvas in CSS pixels, so on high-density
+ * screens (phones, retina laptops) the map is upscaled and looks blurry.
+ * Enlarge the canvas backing store to device pixels before the renderer is
+ * created (it reads the canvas size once), keeping its CSS size unchanged.
+ * Returns the scale; pass it to `adaptRendererToScale` once the renderer exists.
+ */
+export function enableHiDpiCanvas(container: HTMLElement, width: number, height: number): number {
+  const scale = Math.min(MAX_RENDER_SCALE, Math.max(1, window.devicePixelRatio || 1));
+  const canvas = container.querySelector<HTMLCanvasElement>('#container-for-webgl-canvas canvas');
+  if (!canvas || scale === 1) return 1;
+  canvas.setAttribute('width', String(Math.round(width * scale)));
+  canvas.setAttribute('height', String(Math.round(height * scale)));
+  canvas.style.width = `${width}px`;
+  canvas.style.height = `${height}px`;
+  return scale;
+}
+
+/**
+ * Adapt a renderer drawing to an enlarged canvas (enableHiDpiCanvas):
+ * Deepscatter positions points in CSS pixels and converts them to clip space
+ * with the canvas size, so scale its zoom matrix to canvas pixels; mouse
+ * picking passes CSS-pixel offsets, so scale those too.
+ */
+export function adaptRendererToScale(plot: unknown, scale: number) {
+  if (scale === 1) return;
+  type R = { props: { zoom_matrix: number[] }; color_pick(x: number, y: number): unknown; __hiDpi?: boolean };
+  const r = (plot as { _renderer?: R })?._renderer;
+  if (!r || r.__hiDpi) return;
+  r.__hiDpi = true;
+  const proto = Object.getPrototypeOf(r);
+  const desc = Object.getOwnPropertyDescriptor(proto, 'props');
+  if (desc?.get) {
+    const getProps = desc.get;
+    Object.defineProperty(r, 'props', {
+      configurable: true,
+      get() {
+        const props = getProps.call(r);
+        const m = props.zoom_matrix; // row-major [k, 0, tx, 0, k, ty, 0, 0, 1]
+        for (let i = 0; i < 6; i++) m[i] *= scale;
+        return props;
+      }
+    });
+  }
+  const pick = r.color_pick.bind(r);
+  r.color_pick = (x: number, y: number) => (y === 0 ? null : pick(Math.round(x * scale), Math.round(y * scale)));
 }

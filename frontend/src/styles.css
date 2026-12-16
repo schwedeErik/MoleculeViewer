@@ -608,6 +608,10 @@ input[type='checkbox'] {
   min-width: 9.5em;
 }
 
+.toolbar-muted {
+  color: var(--ink-3);
+}
+
 .toolbar-spacer {
   flex: 1;
 }

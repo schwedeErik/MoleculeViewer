@@ -5,7 +5,6 @@ import {
   DEFAULT_LOD_LEVEL,
   LOD_STEP_COUNT,
   clampLodLevel,
-  labelForLodLevel,
   maxPointsForLodLevel
 } from './deepscatterLod';
 import { installDeepscatterBigIntFix } from './deepscatterBigIntFix';
@@ -15,7 +14,11 @@ import { loadSmilesStore, type SmilesStore } from './smilesStore';
 import { useAppStore } from './store';
 import { MAP_COLORS, RANK_SCALE, rankGradient, useTheme, type Theme } from './theme';
 import { BackIcon, CloseIcon, ThemeToggle, Wordmark } from './ui';
-import { computeAutoPrefs, initialMaxPoints, rankSizeEncoding, ZOOM_BALANCE, type Sample } from './autoDensity';
+import {
+  computeAutoPrefs,
+  enableHiDpiCanvas,
+  adaptRendererToScale,
+  initialMaxPoints, rankSizeEncoding, ZOOM_BALANCE, type Sample } from './autoDensity';
 import { coreBounds, loadRootTile } from './DatasetPreview';
 import type { DatasetInfo } from './types';
 
@@ -67,6 +70,20 @@ const DETAIL_IMG_W = 280;
 const DETAIL_IMG_H = 210;
 
 /** Deepscatter's zoom-scaled index cutoff (not the same as the slider budget). */
+/** 71663 → "72k", 2000000 → "2M", 905 → "905". */
+function formatCount(n: number): string {
+  if (n < 1000) return String(Math.round(n));
+  if (n < 995_000) return `${+(n / 1000).toPrecision(2)}k`;
+  return `${+(n / 1_000_000).toPrecision(2)}M`;
+}
+
+/** Round to two significant digits so the in-view count does not flicker. */
+function compactCount(n: number): number {
+  if (n < 100) return Math.round(n);
+  const p = 10 ** (Math.floor(Math.log10(n)) - 1);
+  return Math.round(n / p) * p;
+}
+
 function readLiveMaxIx(plot: InstanceType<typeof Scatterplot> | null): number | null {
   const v = plot?._renderer?.max_ix;
   return typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : null;
@@ -170,6 +187,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   themeRef.current = theme;
   const maxRankRef = useRef(1);
   const [liveIx, setLiveIx] = useState<number | null>(null);
+  const [inView, setInView] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -291,7 +309,6 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   const activeDataset = datasets.find((d) => d.slug === datasetSlug);
   const ordersAvailable = activeDataset?.deepscatter_orders ?? [];
   const tilesReady = Boolean(datasetSlug && ordersAvailable.includes(order));
-  const lodLabel = labelForLodLevel(lodLevel);
   const maxPoints = maxPointsForLodLevel(lodLevel);
   const maxPointsRef = useRef(maxPoints);
   maxPointsRef.current = maxPoints;
@@ -315,6 +332,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       return;
     }
     if (!next) return;
+    setInView(compactCount(next.in_view));
     const last = lastAutoRef.current;
     const drift = (a: number, b: number) => Math.abs(a - b) / Math.max(1e-9, b);
     if (
@@ -389,6 +407,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       sampleRef.current = null;
       setStatus('Loading map tiles…');
       setLiveIx(null);
+      setInView(null);
       setSelected(null);
 
       await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
@@ -477,6 +496,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
         el.replaceChildren();
         plot = new Scatterplot(el, width, height);
         plotRef.current = plot;
+        const renderScale = enableHiDpiCanvas(el, width, height);
         if (tileFormat === 'ctile-v1') {
           // Compact gzip tiles: decoded to ordinary Arrow tiles before Deepscatter sees them.
           (plot as unknown as { tileProxy: unknown }).tileProxy = compactTileProxy(tileSuffix);
@@ -511,6 +531,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
         if (cancelled) return;
 
         installDeepscatterBigIntFix(plot);
+        adaptRendererToScale(plot, renderScale);
 
         plot.click_function = (datum: Record<string, unknown>) => {
           const id = Number(datum.id ?? datum.molecule_id);
@@ -747,7 +768,10 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
           </div>
         </div>
 
-        <label className="toolbar-group" title={`Point budget: ${lodLabel.toLowerCase()}`}>
+        <label
+          className="toolbar-group"
+          title="How many molecules to show in the current view. Molecules load in rank order, so a low target shows only the most representative ones."
+        >
           <span className="toolbar-label">Detail</span>
           <input
             type="range"
@@ -758,7 +782,10 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
             onChange={(e) => setLodLevel(clampLodLevel(Number(e.target.value)))}
             {...stopMapGesture}
           />
-          <span className="toolbar-value">{maxPoints.toLocaleString()} points</span>
+          <span className="toolbar-value">
+            Target {formatCount(maxPoints)}
+            {inView != null && <span className="toolbar-muted">, {formatCount(inView)} in view</span>}
+          </span>
         </label>
 
         <label
@@ -959,8 +986,17 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
             </div>
             {liveIx != null && (
               <div style={{ marginTop: 8 }}>
-                Showing the first {Math.min(liveIx, maxRankShown).toLocaleString()} of{' '}
-                {maxRankShown.toLocaleString()} molecules in load order
+                {order === 'shuffled' ? (
+                  <>
+                    Loaded: first {Math.min(liveIx, maxRankShown).toLocaleString()} of{' '}
+                    {maxRankShown.toLocaleString()} in shuffled order
+                  </>
+                ) : (
+                  <>
+                    Loaded: top {Math.min(liveIx, maxRankShown).toLocaleString()} of{' '}
+                    {maxRankShown.toLocaleString()} by rank
+                  </>
+                )}
               </div>
             )}
           </div>
