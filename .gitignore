@@ -58,11 +58,14 @@ postgres-data/
 !data/eval_rq1/*.csv
 !data/eval_rq1_large/*.csv
 !data/eval_rq2/*.csv
+!data/benchmark/*/*.csv
 *.npz
 *.npy
 data/tile_cache/
 data/deepscatter/
 data/eval_rq1/cache/
+data/benchmark/cache/
+data/benchmark/*_sub*/
 
 
 # ---- Uploaded datasets (backend import jobs) ----
