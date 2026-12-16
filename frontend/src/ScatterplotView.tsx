@@ -236,18 +236,18 @@ export function ScatterplotView({ onBack }: ScatterplotViewProps) {
   const selectStyle: CSSProperties = {
     padding: '4px 8px',
     fontSize: 13,
-    border: '1px solid #ccc',
+    border: '1px solid var(--line-strong)',
     borderRadius: 6,
-    background: '#fff'
+    background: 'var(--surface)'
   };
 
   const btnStyle: CSSProperties = {
     padding: '6px 12px',
     fontSize: 13,
     fontWeight: 500,
-    border: '1px solid #ccc',
+    border: '1px solid var(--line-strong)',
     borderRadius: 6,
-    background: '#f8f8f8',
+    background: 'var(--surface-2)',
     cursor: 'pointer'
   };
 
@@ -268,8 +268,8 @@ export function ScatterplotView({ onBack }: ScatterplotViewProps) {
           display: 'flex',
           gap: 12,
           alignItems: 'center',
-          borderBottom: '1px solid #eee',
-          background: '#fff',
+          borderBottom: '1px solid var(--line)',
+          background: 'var(--surface)',
           position: 'relative',
           zIndex: 10
         }}
@@ -339,7 +339,7 @@ export function ScatterplotView({ onBack }: ScatterplotViewProps) {
           />
           tile grid
         </label>
-        <div style={{ marginLeft: 'auto', color: '#666', fontSize: 12 }}>
+        <div style={{ marginLeft: 'auto', color: 'var(--ink-3)', fontSize: 12 }}>
           {activeDataset?.name ?? datasetSlug} · LOD {lodLevel} ({lodLabel}) · rank ≤{' '}
           {activeRankMax.toLocaleString()}
           {lodLevel < LOD_STEP_COUNT

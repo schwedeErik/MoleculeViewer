@@ -1,5 +1,5 @@
 import Scatterplot from 'deepscatter';
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiBase, deepscatterTilesUrl, isStatic, loadDatasetsCatalog } from './config';
 import {
   DEFAULT_LOD_LEVEL,
@@ -13,6 +13,8 @@ import { SmilesStructure } from './SmilesStructure';
 import { compactTileProxy } from './compactTiles';
 import { loadSmilesStore, type SmilesStore } from './smilesStore';
 import { useAppStore } from './store';
+import { MAP_COLORS, RANK_SCALE, rankGradient, useTheme, type Theme } from './theme';
+import { BackIcon, CloseIcon, ThemeToggle, Wordmark } from './ui';
 import type { DatasetInfo } from './types';
 
 export type DeepscatterViewProps = {
@@ -68,15 +70,18 @@ function readLiveMaxIx(plot: InstanceType<typeof Scatterplot> | null): number | 
   return typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : null;
 }
 
-function formatMapStatus(
-  name: string,
-  tileOrder: string,
-  budget: number,
-  liveIx: number | null
-): string {
-  const base = `${name} · ${tileOrder} · budget=${budget.toLocaleString()}`;
-  if (liveIx == null) return base;
-  return `${base} · live≈${liveIx.toLocaleString()}`;
+/**
+ * Deepscatter paints its background once, at startup, onto a 2D canvas under
+ * the WebGL layer; repaint it when the theme changes.
+ */
+function paintMapBackground(container: HTMLElement | null, theme: Theme) {
+  const canvas = container?.querySelector<HTMLCanvasElement>(
+    '#container-for-canvas-2d-background canvas'
+  );
+  const ctx = canvas?.getContext('2d');
+  if (!canvas || !ctx) return;
+  ctx.fillStyle = MAP_COLORS[theme].background;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
 }
 
 function structureSvgUrl(slug: string, moleculeId: number, width: number, height: number): string | null {
@@ -113,34 +118,11 @@ function MoleculeTooltip({
 
   return (
     <div
-      style={{
-        position: 'absolute',
-        left: Math.max(4, left),
-        top: Math.max(4, top),
-        width: boxW,
-        boxSizing: 'border-box',
-        padding: 8,
-        background: '#fff',
-        border: '1px solid #d0d0d0',
-        borderRadius: 8,
-        boxShadow: '0 4px 16px rgba(0,0,0,0.2)',
-        fontSize: 12,
-        color: '#333',
-        zIndex: 5,
-        pointerEvents: 'none'
-      }}
+      className="float-panel tooltip-card"
+      style={{ left: Math.max(4, left), top: Math.max(4, top), width: boxW }}
     >
       {showStructure && (
-        <div
-          style={{
-            width: TOOLTIP_IMG_W,
-            height: TOOLTIP_IMG_H,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: '#888'
-          }}
-        >
+        <div className="tooltip-structure" style={{ width: TOOLTIP_IMG_W, height: TOOLTIP_IMG_H }}>
           {structureUrl ? (
             state === 'error' ? (
               <span>No structure available</span>
@@ -150,7 +132,7 @@ function MoleculeTooltip({
                 width={TOOLTIP_IMG_W}
                 height={TOOLTIP_IMG_H}
                 alt={`Structure of molecule ${hover.id ?? ''}`}
-                style={{ display: 'block', opacity: state === 'ready' ? 1 : 0 }}
+                style={{ display: 'block', opacity: state === 'ready' ? 1 : 0, background: '#fff' }}
                 onLoad={() => setState('ready')}
                 onError={() => setState('error')}
               />
@@ -169,18 +151,9 @@ function MoleculeTooltip({
           )}
         </div>
       )}
-      <div
-        style={{
-          marginTop: showStructure ? 4 : 0,
-          display: 'flex',
-          justifyContent: 'space-between',
-          gap: 8
-        }}
-      >
-        <span>
-          <strong>rank</strong> {hover.rank.toLocaleString()}
-        </span>
-        {hover.id != null && <span style={{ color: '#888' }}>id {hover.id}</span>}
+      <div className="tooltip-meta">
+        <span>Rank {hover.rank.toLocaleString()}</span>
+        {hover.id != null && <span className="mono">id {hover.id}</span>}
       </div>
     </div>
   );
@@ -189,6 +162,13 @@ function MoleculeTooltip({
 export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProps) {
   const datasetSlug = useAppStore((s) => s.datasetSlug);
   const setDatasetSlug = useAppStore((s) => s.setDatasetSlug);
+
+  const theme = useTheme();
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+  const maxRankRef = useRef(1);
+  const [liveIx, setLiveIx] = useState<number | null>(null);
+  const [copied, setCopied] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapAreaRef = useRef<HTMLDivElement | null>(null);
@@ -306,23 +286,9 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   const tilesReady = Boolean(datasetSlug && ordersAvailable.includes(order));
   const lodLabel = labelForLodLevel(lodLevel);
   const maxPoints = maxPointsForLodLevel(lodLevel);
-  const statusName = activeDataset?.name ?? datasetSlug ?? '';
-  const statusNameRef = useRef(statusName);
-  statusNameRef.current = statusName;
-  const orderRef = useRef(order);
-  orderRef.current = order;
-  const maxPointsRef = useRef(maxPoints);
-  maxPointsRef.current = maxPoints;
 
   const refreshStatus = useCallback(() => {
-    setStatus(
-      formatMapStatus(
-        statusNameRef.current,
-        orderRef.current,
-        maxPointsRef.current,
-        readLiveMaxIx(plotRef.current)
-      )
-    );
+    setLiveIx(readLiveMaxIx(plotRef.current));
   }, []);
 
   useEffect(() => {
@@ -365,7 +331,9 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       setPlotReady(false);
       readyRef.current = false;
       smilesStoreRef.current = null;
-      setStatus(`Loading Deepscatter tiles (${order})…`);
+      setStatus('Loading map tiles…');
+      setLiveIx(null);
+      setSelected(null);
 
       await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
       if (cancelled) return;
@@ -449,7 +417,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
           alpha: 18,
           zoom_balance: 0.2,
           point_size: pointSize,
-          background_color: '#ffffff',
+          background_color: MAP_COLORS[themeRef.current].background,
           duration: 600,
           ...(zoomBbox ? { zoom: { bbox: zoomBbox } } : {}),
           encoding: {
@@ -458,10 +426,11 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
             color: {
               field: 'rank',
               domain: [1, Math.max(2, maxRank)],
-              range: 'viridis'
+              range: RANK_SCALE[themeRef.current].range
             }
           }
         });
+        maxRankRef.current = maxRank;
 
         if (cancelled) return;
 
@@ -544,20 +513,14 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
 
         readyRef.current = true;
         setPlotReady(true);
-        setStatus(
-          formatMapStatus(
-            activeDataset?.name ?? datasetSlug,
-            order,
-            maxPoints,
-            readLiveMaxIx(plot)
-          )
-        );
+        setStatus('');
+        setLiveIx(readLiveMaxIx(plot));
       } catch (e) {
         console.error('Deepscatter load failed', e);
         if (!cancelled) {
           const msg = e instanceof Error ? e.message : String(e);
           setError(msg || 'Unknown Deepscatter error');
-          setStatus('Failed to load Deepscatter');
+          setStatus('');
         }
       }
     };
@@ -601,30 +564,34 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       });
   }, [maxPoints, pointSize, plotReady, activeDataset?.name, datasetSlug, order, refreshStatus]);
 
-  // Keep live≈… current while tiles stream in after zoom / LOD changes.
+  // Recolour the map when the theme changes: background and rank colour direction.
+  useEffect(() => {
+    const plot = plotRef.current;
+    if (!plot || !plotReady || !readyRef.current) return;
+    paintMapBackground(containerRef.current, theme);
+    void plot
+      .plotAPI({
+        background_color: MAP_COLORS[theme].background,
+        duration: 0,
+        encoding: {
+          color: {
+            field: 'rank',
+            domain: [1, Math.max(2, maxRankRef.current)],
+            range: RANK_SCALE[theme].range
+          }
+        }
+      })
+      .catch((e) => console.warn('Deepscatter theme update failed', e));
+  }, [theme, plotReady]);
+
+  useEffect(() => setCopied(false), [selected]);
+
+  // Keep the shown-points count current while tiles stream in after zoom / LOD changes.
   useEffect(() => {
     if (!plotReady) return;
     const id = window.setInterval(refreshStatus, 750);
     return () => window.clearInterval(id);
   }, [plotReady, refreshStatus]);
-
-  const selectStyle: CSSProperties = {
-    padding: '4px 8px',
-    fontSize: 13,
-    border: '1px solid #ccc',
-    borderRadius: 6,
-    background: '#fff'
-  };
-
-  const btnStyle: CSSProperties = {
-    padding: '6px 12px',
-    fontSize: 13,
-    fontWeight: 500,
-    border: '1px solid #ccc',
-    borderRadius: 6,
-    background: '#f8f8f8',
-    cursor: 'pointer'
-  };
 
   const stopMapGesture: React.DOMAttributes<HTMLInputElement> = {
     onPointerDown: (e) => e.stopPropagation(),
@@ -640,65 +607,79 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       ? structureSvgUrl(datasetSlug, selected.id, DETAIL_IMG_W, DETAIL_IMG_H)
       : null;
 
-  return (
-    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-      <div
-        style={{
-          padding: '8px 12px',
-          display: 'flex',
-          gap: 12,
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          borderBottom: '1px solid #eee',
-          background: '#fff',
-          position: 'relative',
-          zIndex: 10,
-          flexShrink: 0
-        }}
-      >
-        <button type="button" style={btnStyle} onClick={onBack}>
-          ← Dataset
-        </button>
-        <div style={{ fontWeight: 600 }}>Molecule Map · Deepscatter</div>
+  const maxRankShown = bounds?.max_rank ?? 0;
 
-        {datasetSlug && (
-          <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
-            <span>dataset</span>
+  async function copySmiles(smiles: string) {
+    try {
+      await navigator.clipboard.writeText(smiles);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  return (
+    <div className="mapview">
+      <header className="toolbar">
+        <div className="toolbar-group">
+          <button
+            type="button"
+            className="btn btn-ghost icon-btn"
+            onClick={onBack}
+            aria-label="Back to datasets"
+            title="Back to datasets"
+          >
+            <BackIcon />
+          </button>
+          <Wordmark />
+          <span className="toolbar-divider" aria-hidden />
+          {datasetSlug && (
             <select
+              className="select"
+              aria-label="Dataset"
               value={datasetSlug}
               onChange={(e) => setDatasetSlug(e.target.value)}
-              style={selectStyle}
               disabled={datasets.length === 0}
             >
               {datasets.map((d) => (
                 <option key={d.slug} value={d.slug}>
                   {d.name}
-                  {(d.deepscatter_orders?.length ?? 0) === 0 ? ' (no tiles)' : ''}
+                  {(d.deepscatter_orders?.length ?? 0) === 0 ? ' (no map tiles)' : ''}
                 </option>
               ))}
             </select>
-          </label>
-        )}
+          )}
+        </div>
 
-        <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
-          <span>order</span>
-          <select
-            value={order}
-            onChange={(e) => setOrder(e.target.value as TileOrder)}
-            style={selectStyle}
-            disabled={ordersAvailable.length === 0}
-          >
-            <option value="ranked" disabled={!ordersAvailable.includes('ranked')}>
-              ranked
-            </option>
-            <option value="shuffled" disabled={!ordersAvailable.includes('shuffled')}>
-              shuffled (ablation)
-            </option>
-          </select>
-        </label>
+        <div
+          className="toolbar-group"
+          title="Ranked: representative molecules load first. Shuffled: the same molecules in random order, as a baseline for comparison."
+        >
+          <span className="toolbar-label" id="order-label">
+            Load order
+          </span>
+          <div className="segmented" role="group" aria-labelledby="order-label">
+            <button
+              type="button"
+              aria-pressed={order === 'ranked'}
+              disabled={!ordersAvailable.includes('ranked')}
+              onClick={() => setOrder('ranked')}
+            >
+              Ranked
+            </button>
+            <button
+              type="button"
+              aria-pressed={order === 'shuffled'}
+              disabled={!ordersAvailable.includes('shuffled')}
+              onClick={() => setOrder('shuffled')}
+            >
+              Shuffled
+            </button>
+          </div>
+        </div>
 
-        <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
-          <span>LOD</span>
+        <label className="toolbar-group" title={`Point budget: ${lodLabel.toLowerCase()}`}>
+          <span className="toolbar-label">Detail</span>
           <input
             type="range"
             min={1}
@@ -708,13 +689,11 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
             onChange={(e) => setLodLevel(clampLodLevel(Number(e.target.value)))}
             {...stopMapGesture}
           />
-          <span style={{ width: 140, textAlign: 'right', fontSize: 12 }}>
-            {lodLevel}/{LOD_STEP_COUNT} {lodLabel} ({maxPoints.toLocaleString()})
-          </span>
+          <span className="toolbar-value">{maxPoints.toLocaleString()} points</span>
         </label>
 
-        <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
-          <span>size</span>
+        <label className="toolbar-group">
+          <span className="toolbar-label">Point size</span>
           <input
             type="range"
             min={0.25}
@@ -722,26 +701,27 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
             step={0.25}
             value={pointSize}
             onChange={(e) => setPointSize(Number(e.target.value))}
+            style={{ width: 88 }}
             {...stopMapGesture}
           />
-          <span style={{ width: 28, textAlign: 'right', fontSize: 12, color: '#666' }}>
-            {pointSize}
+          <span className="toolbar-value" style={{ minWidth: '2.5em' }}>
+            {pointSize}×
           </span>
         </label>
 
+        <div className="toolbar-spacer" />
+
         {onOpenLegacyMvt && !isStatic && (
-          <button type="button" style={btnStyle} onClick={onOpenLegacyMvt}>
-            Legacy MVT
+          <button type="button" className="btn" onClick={onOpenLegacyMvt}>
+            Legacy view
           </button>
         )}
-
-        <div style={{ marginLeft: 'auto', color: '#666', fontSize: 12 }}>{status}</div>
-      </div>
+        <ThemeToggle />
+      </header>
 
       <div
         ref={mapAreaRef}
-        className="ds-map-area"
-        style={{ flex: 1, position: 'relative', background: '#ffffff', minHeight: 0, overflow: 'hidden' }}
+        className="map-area"
         onPointerMoveCapture={(e) => {
           const rect = e.currentTarget.getBoundingClientRect();
           pointerRef.current = {
@@ -769,43 +749,19 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
           clearHover();
         }}
       >
-        <style>{'.ds-map-area div.tooltip { display: none !important; }'}</style>
-
         {!tilesReady && (
-          <div
-            style={{
-              position: 'absolute',
-              inset: 0,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: '#333',
-              padding: 24,
-              textAlign: 'center',
-              zIndex: 2,
-              background: 'rgba(255,255,255,0.96)'
-            }}
-          >
-            <div style={{ maxWidth: 520, lineHeight: 1.5 }}>
-              <div style={{ fontWeight: 600, marginBottom: 8 }}>
-                No Deepscatter tiles for this dataset
-              </div>
-              <div style={{ fontSize: 14, opacity: 0.9 }}>
+          <div className="map-message">
+            <div className="map-message-body">
+              <h2 style={{ fontSize: 16, marginBottom: 8 }}>This dataset has no map tiles yet</h2>
+              <div className="hint">
                 {isStatic ? (
-                  <>Add tiles under <code>frontend/public/deepscatter/{datasetSlug ?? 'slug'}/</code>.</>
+                  <>
+                    Add tiles under <code>frontend/public/deepscatter/{datasetSlug ?? 'slug'}/</code>.
+                  </>
                 ) : (
                   <>
-                    From <code>backend/</code> run:
-                    <pre
-                      style={{
-                        textAlign: 'left',
-                        background: '#f4f4f4',
-                        padding: 12,
-                        borderRadius: 8,
-                        overflow: 'auto',
-                        marginTop: 10
-                      }}
-                    >{`python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'}
+                    Build them from <code>backend/</code>:
+                    <pre>{`python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'}
 python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} --order shuffled`}</pre>
                   </>
                 )}
@@ -814,27 +770,15 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
           </div>
         )}
 
-        {error && (
-          <div
-            style={{
-              position: 'absolute',
-              top: 12,
-              left: 12,
-              right: 12,
-              zIndex: 3,
-              background: '#5c1a1a',
-              color: '#fff',
-              padding: '10px 14px',
-              borderRadius: 8,
-              fontSize: 13,
-              whiteSpace: 'pre-wrap'
-            }}
-          >
-            {error}
+        {error && <div className="map-error">The map could not be loaded: {error}</div>}
+
+        {tilesReady && !error && status && (
+          <div className="float-panel map-loading" role="status">
+            {status}
           </div>
         )}
 
-        <div ref={containerRef} style={{ position: 'absolute', inset: 0, overflow: 'hidden' }} />
+        <div ref={containerRef} className="map-canvas" />
 
         {hover && datasetSlug && (
           <MoleculeTooltip
@@ -851,55 +795,31 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
         )}
 
         {selected && (
-          <div
-            data-ds-ui
-            style={{
-              position: 'absolute',
-              right: 12,
-              bottom: 12,
-              width: 320,
-              maxHeight: '55%',
-              overflow: 'auto',
-              background: 'rgba(255,255,255,0.96)',
-              borderRadius: 8,
-              padding: 12,
-              fontSize: 13,
-              boxShadow: '0 4px 20px rgba(0,0,0,0.25)',
-              zIndex: 4
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-              <strong>Molecule {selected.id > 0 ? selected.id : ''}</strong>
-              <button type="button" style={btnStyle} onClick={() => setSelected(null)}>
-                Close
+          <aside data-ds-ui className="float-panel detail-panel" aria-label="Selected molecule">
+            <div className="detail-head">
+              <h2>{selected.id > 0 ? `Molecule ${selected.id}` : 'Molecule'}</h2>
+              <button
+                type="button"
+                className="btn btn-ghost icon-btn"
+                onClick={() => setSelected(null)}
+                aria-label="Close details"
+                title="Close details"
+              >
+                <CloseIcon />
               </button>
             </div>
             {selectedStructureUrl ? (
-              <img
-                key={selected.id}
-                src={selectedStructureUrl}
-                width={DETAIL_IMG_W}
-                height={DETAIL_IMG_H}
-                alt={`Structure of molecule ${selected.id}`}
-                style={{
-                  display: 'block',
-                  width: '100%',
-                  height: 'auto',
-                  marginTop: 8,
-                  background: '#fff',
-                  border: '1px solid #eee',
-                  borderRadius: 6
-                }}
-              />
+              <div className="detail-structure">
+                <img
+                  key={selected.id}
+                  src={selectedStructureUrl}
+                  width={DETAIL_IMG_W}
+                  height={DETAIL_IMG_H}
+                  alt={`Structure of molecule ${selected.id}`}
+                />
+              </div>
             ) : selected.smiles ? (
-              <div
-                style={{
-                  marginTop: 8,
-                  border: '1px solid #eee',
-                  borderRadius: 6,
-                  overflow: 'hidden'
-                }}
-              >
+              <div className="detail-structure">
                 <SmilesStructure
                   key={selected.id}
                   smiles={selected.smiles}
@@ -909,47 +829,67 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
                 />
               </div>
             ) : null}
-            <div style={{ marginTop: 8, lineHeight: 1.45 }}>
-              <div>
-                <strong>rank:</strong> {selected.rank.toLocaleString()}
-              </div>
-              <div>
-                <strong>x / y:</strong> {selected.lng.toFixed(4)} / {selected.lat.toFixed(4)}
-              </div>
+            <dl className="detail-facts">
+              <dt>Rank</dt>
+              <dd>{selected.rank.toLocaleString()}</dd>
+              {selected.id > 0 && (
+                <>
+                  <dt>Id</dt>
+                  <dd className="mono">{selected.id}</dd>
+                </>
+              )}
+              <dt>Position</dt>
+              <dd className="mono">
+                {selected.lng.toFixed(4)}, {selected.lat.toFixed(4)}
+              </dd>
               {selected.name && (
-                <div>
-                  <strong>name:</strong> {selected.name}
-                </div>
+                <>
+                  <dt>Name</dt>
+                  <dd>{selected.name}</dd>
+                </>
               )}
-              {selected.smiles && (
-                <div style={{ wordBreak: 'break-all', marginTop: 6 }}>
-                  <strong>SMILES:</strong> {selected.smiles}
+            </dl>
+            {selected.smiles ? (
+              <div className="detail-smiles">
+                <div className="detail-smiles-head">
+                  <span>SMILES</span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => void copySmiles(selected.smiles!)}
+                  >
+                    {copied ? 'Copied' : 'Copy'}
+                  </button>
                 </div>
-              )}
-              {!selectedStructureUrl && !selected.smiles && (
-                <div style={{ marginTop: 6, color: '#666', fontSize: 12 }}>
-                  No SMILES in these tiles — rebuild with --include-smiles for structure hover.
-                </div>
-              )}
-            </div>
-          </div>
+                <div className="mono">{selected.smiles}</div>
+              </div>
+            ) : (
+              !selectedStructureUrl && (
+                <p className="hint" style={{ margin: 14 }}>
+                  These map tiles carry no SMILES, so the structure cannot be shown.
+                </p>
+              )
+            )}
+          </aside>
         )}
 
-        {bounds && (
-          <div
-            style={{
-              position: 'absolute',
-              left: 12,
-              bottom: 12,
-              color: 'rgba(0,0,0,0.55)',
-              fontSize: 11,
-              zIndex: 3,
-              pointerEvents: 'none'
-            }}
-          >
-            bounds x[{bounds.min_x.toFixed(2)}, {bounds.max_x.toFixed(2)}] y[
-            {bounds.min_y.toFixed(2)}, {bounds.max_y.toFixed(2)}] · max rank{' '}
-            {bounds.max_rank.toLocaleString()}
+        {plotReady && maxRankShown > 0 && (
+          <div className="float-panel map-legend" aria-label="Colour legend">
+            <div className="legend-title">
+              <span>Rank</span>
+              <span>1 is most representative</span>
+            </div>
+            <div className="legend-bar" style={{ background: rankGradient(theme) }} />
+            <div className="legend-ends">
+              <span>1</span>
+              <span>{maxRankShown.toLocaleString()}</span>
+            </div>
+            {liveIx != null && (
+              <div style={{ marginTop: 8 }}>
+                Showing the first {Math.min(liveIx, maxRankShown).toLocaleString()} of{' '}
+                {maxRankShown.toLocaleString()} molecules in load order
+              </div>
+            )}
           </div>
         )}
       </div>

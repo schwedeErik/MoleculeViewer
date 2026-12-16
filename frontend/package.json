@@ -19,6 +19,8 @@
     "@deck.gl/mesh-layers": "^9.2.11",
     "@deck.gl/react": "^9.1.0",
     "@deck.gl/widgets": "^9.2.11",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/ibm-plex-sans": "^5.3.1",
     "@loaders.gl/core": "^4.4.3",
     "@loaders.gl/mvt": "^4.4.3",
     "apache-arrow": "^13.0.0",

@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import SmilesDrawer from 'smiles-drawer';
+import { STRUCTURE_THEMES, useTheme } from './theme';
 
 type SmilesStructureProps = {
   smiles: string;
@@ -14,6 +15,7 @@ export function SmilesStructure({ smiles, width, height, alt }: SmilesStructureP
   const svgId = `smiles-${reactId.replace(/:/g, '')}`;
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [error, setError] = useState(false);
+  const theme = useTheme();
 
   // Tile SMILES can carry trailing whitespace (e.g. a newline from the CSV export),
   // which smiles-drawer rejects; trim before parsing.
@@ -27,19 +29,19 @@ export function SmilesStructure({ smiles, width, height, alt }: SmilesStructureP
       return;
     }
     el.replaceChildren();
-    const drawer = new SmilesDrawer.SvgDrawer({ width, height });
+    const drawer = new SmilesDrawer.SvgDrawer({ width, height, themes: STRUCTURE_THEMES });
     SmilesDrawer.parse(
       cleaned,
       (tree: unknown) => {
         try {
-          drawer.draw(tree, el, 'light');
+          drawer.draw(tree, el, theme);
         } catch {
           setError(true);
         }
       },
       () => setError(true)
     );
-  }, [cleaned, width, height]);
+  }, [cleaned, width, height, theme]);
 
   return (
     <div style={{ position: 'relative', width, height }}>
@@ -50,7 +52,7 @@ export function SmilesStructure({ smiles, width, height, alt }: SmilesStructureP
         height={height}
         role="img"
         aria-label={alt ?? 'Molecule structure'}
-        style={{ display: 'block', background: '#fff', visibility: error ? 'hidden' : 'visible' }}
+        style={{ display: 'block', background: 'var(--surface)', visibility: error ? 'hidden' : 'visible' }}
       />
       {error && (
         <div
@@ -60,7 +62,7 @@ export function SmilesStructure({ smiles, width, height, alt }: SmilesStructureP
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            color: '#888',
+            color: 'var(--ink-3)',
             fontSize: 12
           }}
         >

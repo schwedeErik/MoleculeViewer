@@ -1,21 +1,33 @@
-import { useCallback, useEffect, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { isStatic, loadDatasetsCatalog } from './config';
+import { DatasetPreview } from './DatasetPreview';
 import { DatasetUpload } from './DatasetUpload';
 import { DeepscatterView } from './DeepscatterView';
 import { LegalFooter } from './LegalFooter';
 import { ScatterplotView } from './ScatterplotView';
 import { useAppStore } from './store';
 import { embeddingMethodLabel, type DatasetInfo } from './types';
+import { ThemeToggle, Wordmark } from './ui';
 
 export function App() {
   return (
-    <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
-      <main style={{ flex: '1 1 auto', minHeight: 0, overflow: 'auto', position: 'relative' }}>
+    <div className="app">
+      <main className="app-main">
         <AppScreens />
       </main>
       <LegalFooter />
     </div>
   );
+}
+
+const compactCount = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
+
+function ordersLabel(orders: DatasetInfo['deepscatter_orders']): string {
+  const o = orders ?? [];
+  if (o.includes('ranked') && o.includes('shuffled')) return 'Ranked and shuffled load order';
+  if (o.includes('ranked')) return 'Ranked load order';
+  if (o.includes('shuffled')) return 'Shuffled load order';
+  return 'Map tiles not built yet';
 }
 
 function AppScreens() {
@@ -70,41 +82,14 @@ function AppScreens() {
     return <ScatterplotView onBack={() => setScreen('deepscatter')} />;
   }
 
-  const fieldStyle = {
-    display: 'flex' as const,
-    flexDirection: 'column' as const,
-    gap: 6,
-    minWidth: 280
-  };
+  const canOpenDataset = (d: DatasetInfo | undefined) =>
+    Boolean(d && (d.molecule_count > 0 || (d.deepscatter_orders?.length ?? 0) > 0));
+  const canOpen = !loading && !error && canOpenDataset(selectedDataset);
 
-  const labelStyle = { fontSize: 13, fontWeight: 600, color: '#333' };
-
-  const selectStyle: CSSProperties = {
-    padding: '10px 12px',
-    fontSize: 14,
-    border: '1px solid #ccc',
-    borderRadius: 6,
-    background: '#fff'
-  };
-
-  const primaryBtn: CSSProperties = {
-    marginTop: 8,
-    padding: '10px 20px',
-    fontSize: 15,
-    fontWeight: 600,
-    border: 'none',
-    borderRadius: 6,
-    background: '#1a73e8',
-    color: '#fff',
-    cursor: 'pointer'
-  };
-
-  const canOpen =
-    !loading &&
-    !error &&
-    selectedSlug &&
-    ((selectedDataset?.molecule_count ?? 0) > 0 ||
-      (selectedDataset?.deepscatter_orders?.length ?? 0) > 0);
+  function openMap(slug: string) {
+    setDatasetSlug(slug);
+    setScreen('deepscatter');
+  }
 
   async function handleDelete() {
     if (!selectedDataset) return;
@@ -121,7 +106,7 @@ function AppScreens() {
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         const detail = (body as { detail?: string }).detail;
-        throw new Error(detail ?? `Delete failed (${res.status})`);
+        throw new Error(detail ?? `Could not delete the dataset (HTTP ${res.status}).`);
       }
       if (datasetSlug === selectedDataset.slug) {
         setDatasetSlug(null);
@@ -134,129 +119,125 @@ function AppScreens() {
     }
   }
 
+  const totalMolecules = datasets.reduce((sum, d) => sum + d.molecule_count, 0);
+
   return (
-    <div
-      style={{
-        minHeight: '100%',
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: 24,
-        background: 'linear-gradient(180deg, #f5f7fa 0%, #e8ecf1 100%)'
-      }}
-    >
-      <div
-        style={{
-          width: '100%',
-          maxWidth: 420,
-          padding: 28,
-          borderRadius: 12,
-          background: '#fff',
-          boxShadow: '0 4px 24px rgba(0,0,0,0.08)',
-          border: '1px solid #e8e8e8'
-        }}
-      >
-        <h1 style={{ margin: '0 0 8px', fontSize: 22, fontWeight: 700, color: '#1a1a1a' }}>
-          Molecule Map
-        </h1>
-        <p style={{ margin: '0 0 24px', fontSize: 14, color: '#666', lineHeight: 1.5 }}>
-          {isStatic
-            ? 'Static ChemMaps demo: choose a dataset and open the Deepscatter map. Uploads and the legacy MVT viewer need the full app with a backend.'
-            : 'Choose a dataset loaded in PostgreSQL, or upload a new CSV export from the pipeline. The main viewer uses Deepscatter (quadfeather tiles); legacy MVT remains available from the map toolbar.'}
+    <div className="start">
+      <section className="start-intro">
+        <div className="panel-heading">
+          <Wordmark />
+          <ThemeToggle />
+        </div>
+        <h1 className="start-title">Maps of chemical space</h1>
+        <p className="start-lede">
+          Each point is a molecule, placed next to structurally similar ones (MACCS
+          fingerprints projected to 2D with UMAP). Representative molecules load first, so
+          the overview stays readable from millions of points down to single structures.
         </p>
+        <ul className="start-meta">
+          <li>
+            <strong>Hover</strong> a point to see its structure
+          </li>
+          <li>
+            <strong>Click</strong> a point for its SMILES, id and rank
+          </li>
+          <li>
+            <strong>Scroll</strong> to zoom, <strong>drag</strong> to pan
+          </li>
+        </ul>
+      </section>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-          <div style={fieldStyle}>
-            <label htmlFor="dataset" style={labelStyle}>
-              Dataset
-            </label>
-            {loading ? (
-              <div style={{ fontSize: 14, color: '#666' }}>Loading datasets…</div>
-            ) : error ? (
-              <div style={{ fontSize: 14, color: '#c5221f' }}>{error}</div>
-            ) : datasets.length === 0 ? (
-              <div style={{ fontSize: 14, color: '#666' }}>
-                {isStatic ? 'No datasets available.' : 'No datasets yet — upload a CSV below.'}
-              </div>
-            ) : (
-              <select
-                id="dataset"
-                value={selectedSlug}
-                onChange={(e) => setSelectedSlug(e.target.value)}
-                style={selectStyle}
-              >
-                {datasets.map((d) => (
-                  <option key={d.slug} value={d.slug}>
-                    {d.name} ({d.molecule_count.toLocaleString()} molecules)
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-
-          {selectedDataset && (
-            <div style={{ fontSize: 13, color: '#555', lineHeight: 1.5 }}>
-              <div>
-                <strong>Embedding:</strong>{' '}
-                {embeddingMethodLabel(selectedDataset.embedding_method)}
-              </div>
-              <div>
-                <strong>Slug:</strong> {selectedDataset.slug}
-              </div>
-              <div>
-                <strong>Deepscatter tiles:</strong>{' '}
-                {(selectedDataset.deepscatter_orders?.length ?? 0) > 0
-                  ? selectedDataset.deepscatter_orders!.join(', ')
-                  : 'not built yet'}
-              </div>
-              {!isStatic && (
-                <div>
-                  <strong>Mode:</strong>{' '}
-                  {selectedDataset.deepscatter_only
-                    ? 'Deepscatter only (no Postgres / deck.gl)'
-                    : 'Full (Postgres + optional Legacy MVT)'}
-                </div>
-              )}
-              {!isStatic && (
-                <button
-                  type="button"
-                  disabled={deleting}
-                  onClick={() => void handleDelete()}
-                  style={{
-                    marginTop: 10,
-                    padding: '6px 12px',
-                    fontSize: 13,
-                    border: '1px solid #e0b4b4',
-                    borderRadius: 6,
-                    background: '#fff',
-                    color: '#c5221f',
-                    cursor: deleting ? 'not-allowed' : 'pointer',
-                    opacity: deleting ? 0.6 : 1
-                  }}
-                >
-                  {deleting ? 'Deleting…' : 'Delete dataset'}
-                </button>
-              )}
-            </div>
+      <section className="start-panel" aria-labelledby="datasets-heading">
+        <div className="panel-heading">
+          <h2 id="datasets-heading">Datasets</h2>
+          {datasets.length > 0 && (
+            <span className="hint">
+              {totalMolecules.toLocaleString()} molecules in {datasets.length}{' '}
+              {datasets.length === 1 ? 'dataset' : 'datasets'}
+            </span>
           )}
         </div>
 
-        <button
-          type="button"
-          style={{
-            ...primaryBtn,
-            opacity: canOpen ? 1 : 0.5,
-            cursor: canOpen ? 'pointer' : 'not-allowed'
-          }}
-          disabled={!canOpen}
-          onClick={() => {
-            setDatasetSlug(selectedSlug);
-            setScreen('deepscatter');
-          }}
-        >
-          Open Deepscatter map
-        </button>
+        <div className="dataset-list" role="radiogroup" aria-labelledby="datasets-heading">
+          {loading ? (
+            <div className="empty-state">Loading datasets…</div>
+          ) : error && datasets.length === 0 ? (
+            <div className="empty-state">
+              <div className="msg-error">Could not load the dataset list: {error}</div>
+              <button
+                type="button"
+                className="btn"
+                style={{ marginTop: 12 }}
+                onClick={() => void loadDatasets()}
+              >
+                Try again
+              </button>
+            </div>
+          ) : datasets.length === 0 ? (
+            <div className="empty-state">
+              {isStatic ? 'No datasets are published yet.' : 'No datasets yet. Import a CSV below.'}
+            </div>
+          ) : (
+            datasets.map((d) => {
+              const firstOrder = d.deepscatter_orders?.includes('ranked')
+                ? 'ranked'
+                : d.deepscatter_orders?.[0];
+              return (
+                <button
+                  key={d.slug}
+                  type="button"
+                  role="radio"
+                  aria-checked={d.slug === selectedSlug}
+                  className="dataset-row"
+                  onClick={() => setSelectedSlug(d.slug)}
+                  onDoubleClick={() => canOpenDataset(d) && openMap(d.slug)}
+                >
+                  {firstOrder ? (
+                    <DatasetPreview slug={d.slug} order={firstOrder} />
+                  ) : (
+                    <span className="dataset-preview" aria-hidden />
+                  )}
+                  <span>
+                    <span className="dataset-name">{d.name}</span>
+                    <span className="dataset-sub" style={{ display: 'block' }}>
+                      {embeddingMethodLabel(d.embedding_method)}
+                    </span>
+                    <span className="dataset-sub" style={{ display: 'block' }}>
+                      {ordersLabel(d.deepscatter_orders)}
+                    </span>
+                  </span>
+                  <span className="dataset-count" title={`${d.molecule_count.toLocaleString()} molecules`}>
+                    <strong>{compactCount.format(d.molecule_count)}</strong>
+                    molecules
+                  </span>
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        {error && datasets.length > 0 && <div className="msg-error">{error}</div>}
+
+        <div className="start-actions">
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!canOpen}
+            onClick={() => selectedSlug && openMap(selectedSlug)}
+          >
+            {selectedDataset ? `Open ${selectedDataset.name}` : 'Open map'}
+          </button>
+          {!isStatic && selectedDataset && (
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={deleting}
+              onClick={() => void handleDelete()}
+            >
+              {deleting ? 'Deleting…' : 'Delete dataset'}
+            </button>
+          )}
+        </div>
 
         {!isStatic && (
           <DatasetUpload
@@ -267,7 +248,7 @@ function AppScreens() {
             }}
           />
         )}
-      </div>
+      </section>
     </div>
   );
 }

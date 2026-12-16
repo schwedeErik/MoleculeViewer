@@ -1,4 +1,5 @@
-import { useState, type CSSProperties } from 'react';
+import { useState } from 'react';
+import { ChevronIcon } from './ui';
 import type { DatasetInfo } from './types';
 
 function slugify(name: string): string {
@@ -85,22 +86,6 @@ export function DatasetUpload({ apiBase, onUploaded }: DatasetUploadProps) {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
-  const fieldStyle = {
-    display: 'flex' as const,
-    flexDirection: 'column' as const,
-    gap: 6
-  };
-
-  const labelStyle = { fontSize: 13, fontWeight: 600, color: '#333' };
-
-  const inputStyle: CSSProperties = {
-    padding: '10px 12px',
-    fontSize: 14,
-    border: '1px solid #ccc',
-    borderRadius: 6,
-    background: '#fff'
-  };
-
   const canUpload = Boolean(name.trim() && slug.trim() && file && !uploading);
 
   async function handleUpload() {
@@ -138,7 +123,7 @@ export function DatasetUpload({ apiBase, onUploaded }: DatasetUploadProps) {
 
       const dataset = finished.dataset;
       if (!dataset) throw new Error('Import finished without a dataset');
-      const mode = deepscatterOnly ? 'Deepscatter tiles' : 'Postgres';
+      const mode = deepscatterOnly ? 'map tiles only' : 'map tiles and database';
       setSuccess(
         `Imported ${dataset.molecule_count.toLocaleString()} molecules (${mode})`
       );
@@ -159,32 +144,28 @@ export function DatasetUpload({ apiBase, onUploaded }: DatasetUploadProps) {
 
   const buttonLabel = uploading
     ? `${phaseLabel || 'Working…'} ${progress}%`
-    : deepscatterOnly
-      ? 'Upload for Deepscatter'
-      : 'Upload to database (full)';
+    : 'Import dataset';
 
   return (
-    <div
-      style={{
-        marginTop: 24,
-        paddingTop: 24,
-        borderTop: '1px solid #eee'
-      }}
-    >
-      <h2 style={{ margin: '0 0 8px', fontSize: 16, fontWeight: 700 }}>Upload dataset</h2>
-      <p style={{ margin: '0 0 16px', fontSize: 13, color: '#666', lineHeight: 1.5 }}>
-        CSV columns: <code>smiles, rank, lng, lat</code>
-        {deepscatterOnly ? '' : ', embedding'} (pipeline export). Large files should use
-        Deepscatter only.
-      </p>
+    <details className="import">
+      <summary>
+        <ChevronIcon />
+        Import a dataset
+      </summary>
+      <div className="import-body">
+        <p className="hint" style={{ margin: 0 }}>
+          Upload a CSV exported by the map pipeline, with the columns{' '}
+          <code>smiles, rank, lng, lat</code>
+          {deepscatterOnly ? '' : ', embedding'}.
+        </p>
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <div style={fieldStyle}>
-          <label htmlFor="upload-name" style={labelStyle}>
+        <div className="field">
+          <label htmlFor="upload-name" className="field-label">
             Name
           </label>
           <input
             id="upload-name"
+            className="input"
             type="text"
             value={name}
             onChange={(e) => {
@@ -193,17 +174,17 @@ export function DatasetUpload({ apiBase, onUploaded }: DatasetUploadProps) {
               if (!slugTouched) setSlug(slugify(next));
             }}
             placeholder="ZINC 10M"
-            style={inputStyle}
             disabled={uploading}
           />
         </div>
 
-        <div style={fieldStyle}>
-          <label htmlFor="upload-slug" style={labelStyle}>
-            Slug
+        <div className="field">
+          <label htmlFor="upload-slug" className="field-label">
+            Short id (used in URLs)
           </label>
           <input
             id="upload-slug"
+            className="input mono"
             type="text"
             value={slug}
             onChange={(e) => {
@@ -211,13 +192,12 @@ export function DatasetUpload({ apiBase, onUploaded }: DatasetUploadProps) {
               setSlug(e.target.value);
             }}
             placeholder="zinc10m"
-            style={inputStyle}
             disabled={uploading}
           />
         </div>
 
-        <div style={fieldStyle}>
-          <label htmlFor="upload-file" style={labelStyle}>
+        <div className="field">
+          <label htmlFor="upload-file" className="field-label">
             CSV file
           </label>
           <input
@@ -229,73 +209,40 @@ export function DatasetUpload({ apiBase, onUploaded }: DatasetUploadProps) {
           />
         </div>
 
-        <label
-          style={{
-            display: 'flex',
-            gap: 10,
-            alignItems: 'flex-start',
-            fontSize: 13,
-            color: '#333',
-            lineHeight: 1.45,
-            cursor: uploading ? 'default' : 'pointer',
-            opacity: uploading ? 0.7 : 1
-          }}
-        >
+        <label className="check-row" style={{ opacity: uploading ? 0.7 : 1 }}>
           <input
             type="checkbox"
             checked={deepscatterOnly}
             onChange={(e) => setDeepscatterOnly(e.target.checked)}
-            style={{ marginTop: 3 }}
             disabled={uploading}
           />
           <span>
-            <strong>Deepscatter only</strong> — skip Postgres / legacy deck.gl MVT. Much
-            faster for multi‑million CSVs; map uses quadfeather tiles only.
-            Uncheck to also load into the database for Legacy MVT.
+            <strong>Map tiles only.</strong> Skips the database and the legacy viewer, which
+            is much faster for files with millions of molecules. Turn this off to also load
+            the molecules into Postgres.
           </span>
         </label>
 
-        {error && <div style={{ fontSize: 13, color: '#c5221f' }}>{error}</div>}
-        {success && <div style={{ fontSize: 13, color: '#137333' }}>{success}</div>}
+        {error && <div className="msg-error">{error}</div>}
+        {success && <div className="msg-success">{success}</div>}
 
         <button
           type="button"
+          className="btn progress-btn"
+          style={{ height: 40 }}
           disabled={!canUpload}
           onClick={() => void handleUpload()}
-          style={{
-            position: 'relative',
-            overflow: 'hidden',
-            padding: '10px 16px',
-            fontSize: 14,
-            fontWeight: 600,
-            border: '1px solid #ccc',
-            borderRadius: 6,
-            background: '#f8f8f8',
-            cursor: canUpload ? 'pointer' : 'not-allowed',
-            opacity: canUpload || uploading ? 1 : 0.6,
-            color: '#1a1a1a',
-            textAlign: 'center',
-            minHeight: 42
-          }}
         >
           {uploading && (
             <span
               aria-hidden
-              style={{
-                position: 'absolute',
-                left: 0,
-                top: 0,
-                bottom: 0,
-                width: `${Math.max(2, progress)}%`,
-                background: 'linear-gradient(90deg, #cfe3fc 0%, #1a73e8 100%)',
-                transition: 'width 0.25s ease',
-                zIndex: 0
-              }}
+              className="progress-fill"
+              style={{ width: `${Math.max(2, progress)}%` }}
             />
           )}
-          <span style={{ position: 'relative', zIndex: 1 }}>{buttonLabel}</span>
+          <span className="progress-label">{buttonLabel}</span>
         </button>
       </div>
-    </div>
+    </details>
   );
 }
