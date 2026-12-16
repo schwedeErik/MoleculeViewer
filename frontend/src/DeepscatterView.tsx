@@ -10,6 +10,8 @@ import {
 } from './deepscatterLod';
 import { installDeepscatterBigIntFix } from './deepscatterBigIntFix';
 import { SmilesStructure } from './SmilesStructure';
+import { compactTileProxy } from './compactTiles';
+import { loadSmilesStore, type SmilesStore } from './smilesStore';
 import { useAppStore } from './store';
 import type { DatasetInfo } from './types';
 
@@ -32,12 +34,20 @@ type TileOrder = 'ranked' | 'shuffled';
 
 /** Point under the cursor; x / y are pixels relative to the map area. */
 type HoverInfo = {
-  id: number;
+  /** Molecule id; null until fetched from the SMILES store (compact tiles). */
+  id: number | null;
+  /** Deepscatter row index: identifies the point even before its id is known. */
+  key: number;
   rank: number;
   x: number;
   y: number;
   smiles: string | null;
+  /** SMILES not in the tile; being fetched from the dataset's SMILES store. */
+  smilesPending?: boolean;
 };
+
+/** Point under the cursor as read from the tile (compact tiles carry no id / SMILES). */
+type HoverPoint = { key: number; id: number | null; rank: number; x: number; y: number; smiles: string | null };
 
 /** The pointer must rest on a point this long before the tooltip is shown. */
 const HOVER_DELAY_MS = 120;
@@ -92,7 +102,7 @@ function MoleculeTooltip({
 }) {
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const smiles = hover.smiles?.trim() || null;
-  const showStructure = Boolean(structureUrl || smiles);
+  const showStructure = Boolean(structureUrl || smiles || hover.smilesPending);
   const boxH = showStructure ? TOOLTIP_H : TOOLTIP_TEXT_H;
   const boxW = showStructure ? TOOLTIP_W : 160;
 
@@ -139,7 +149,7 @@ function MoleculeTooltip({
                 src={structureUrl}
                 width={TOOLTIP_IMG_W}
                 height={TOOLTIP_IMG_H}
-                alt={`Structure of molecule ${hover.id}`}
+                alt={`Structure of molecule ${hover.id ?? ''}`}
                 style={{ display: 'block', opacity: state === 'ready' ? 1 : 0 }}
                 onLoad={() => setState('ready')}
                 onError={() => setState('error')}
@@ -150,9 +160,13 @@ function MoleculeTooltip({
               smiles={smiles}
               width={TOOLTIP_IMG_W}
               height={TOOLTIP_IMG_H}
-              alt={`Structure of molecule ${hover.id}`}
+              alt={`Structure of molecule ${hover.id ?? ''}`}
             />
-          ) : null}
+          ) : hover.smilesPending ? (
+            <span>Loading structure…</span>
+          ) : (
+            <span>No structure available</span>
+          )}
         </div>
       )}
       <div
@@ -166,7 +180,7 @@ function MoleculeTooltip({
         <span>
           <strong>rank</strong> {hover.rank.toLocaleString()}
         </span>
-        <span style={{ color: '#888' }}>id {hover.id}</span>
+        {hover.id != null && <span style={{ color: '#888' }}>id {hover.id}</span>}
       </div>
     </div>
   );
@@ -185,7 +199,9 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   const pointerRef = useRef({ x: 0, y: 0, buttons: 0 });
   const hoverIdRef = useRef<number | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
-  const highlitRef = useRef<{ id: number; rank: number; x: number; y: number; smiles: string | null } | null>(
+  /** Present for slim tiles, whose SMILES are fetched on hover / click. */
+  const smilesStoreRef = useRef<SmilesStore | null>(null);
+  const highlitRef = useRef<HoverPoint | null>(
     null
   );
   /**
@@ -196,7 +212,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   const pendingClickRef = useRef<{
     x: number;
     y: number;
-    point: { id: number; rank: number; x: number; y: number; smiles: string | null } | null;
+    point: HoverPoint | null;
   } | null>(null);
   const datasetSlugRef = useRef(datasetSlug);
   datasetSlugRef.current = datasetSlug;
@@ -212,28 +228,19 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
 
   const selectMolecule = useCallback(
     async (datum: {
-      id: number;
+      id: number | null;
       rank: number;
       x: number;
       y: number;
       smiles?: string | null;
     }) => {
       const slug = datasetSlugRef.current;
-      if (!slug || !Number.isFinite(datum.id) || datum.id < 0) {
-        setSelected({
-          id: -1,
-          rank: datum.rank,
-          lng: datum.x,
-          lat: datum.y,
-          smiles: datum.smiles?.trim() || null,
-          name: null
-        });
-        return;
-      }
-      if (!isStatic && apiBase) {
+      let id = datum.id != null && Number.isFinite(datum.id) && datum.id >= 0 ? datum.id : null;
+      let smiles = datum.smiles?.trim() || null;
+      if (slug && id != null && !isStatic && apiBase) {
         try {
           const res = await fetch(
-            `${apiBase}/molecules/${datum.id}?dataset=${encodeURIComponent(slug)}`
+            `${apiBase}/molecules/${id}?dataset=${encodeURIComponent(slug)}`
           );
           if (res.ok) {
             setSelected(await res.json());
@@ -243,12 +250,18 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
           /* tile fields fallback */
         }
       }
+      const store = smilesStoreRef.current;
+      if (store && (id == null || !smiles)) {
+        const found = await store.lookup(datum);
+        id ??= found?.id ?? null;
+        smiles ||= found?.smiles ?? null;
+      }
       setSelected({
-        id: datum.id,
+        id: id ?? -1,
         rank: datum.rank,
         lng: datum.x,
         lat: datum.y,
-        smiles: datum.smiles?.trim() || null,
+        smiles,
         name: null
       });
     },
@@ -351,6 +364,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       setError(null);
       setPlotReady(false);
       readyRef.current = false;
+      smilesStoreRef.current = null;
       setStatus(`Loading Deepscatter tiles (${order})…`);
 
       await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
@@ -374,9 +388,15 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
 
         let zoomBbox: { x: [number, number]; y: [number, number] } | undefined;
         let maxRank = 1;
+        let tileFormat: string | undefined;
+        let tileSuffix: string | undefined;
 
         if (manifestRes.ok) {
           const manifest = await manifestRes.json();
+          tileFormat = manifest.tile_format;
+          tileSuffix = manifest.tile_suffix;
+          smilesStoreRef.current = await loadSmilesStore(manifestUrl, manifest);
+          if (cancelled) return;
           if (manifest.bounds) {
             zoomBbox = {
               x: [manifest.bounds.min_x, manifest.bounds.max_x],
@@ -416,6 +436,10 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
         el.replaceChildren();
         plot = new Scatterplot(el, width, height);
         plotRef.current = plot;
+        if (tileFormat === 'ctile-v1') {
+          // Compact gzip tiles: decoded to ordinary Arrow tiles before Deepscatter sees them.
+          (plot as unknown as { tileProxy: unknown }).tileProxy = compactTileProxy(tileSuffix);
+        }
 
         const sourceUrl = deepscatterTilesUrl(datasetSlug, order);
 
@@ -446,7 +470,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
         plot.click_function = (datum: Record<string, unknown>) => {
           const id = Number(datum.id ?? datum.molecule_id);
           void selectMolecule({
-            id: Number.isFinite(id) ? id : -1,
+            id: Number.isFinite(id) ? id : null,
             rank: Number(datum.rank ?? 0),
             x: Number(datum.x ?? 0),
             y: Number(datum.y ?? 0),
@@ -457,13 +481,17 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
         plot.tooltip_html = () => '';
         plot.highlit_point_change = (points: Record<string, unknown>[]) => {
           const point = points?.[0];
-          const id = point ? Number(point.id ?? point.molecule_id) : NaN;
-          if (!point || !Number.isFinite(id)) {
+          const rawId = point ? Number(point.id ?? point.molecule_id) : NaN;
+          const id = Number.isFinite(rawId) ? rawId : null;
+          const ix = point ? Number(point.ix) : NaN;
+          const key = Number.isFinite(ix) ? ix : (id ?? NaN);
+          if (!point || !Number.isFinite(key)) {
             highlitRef.current = null;
             clearHover();
             return;
           }
           highlitRef.current = {
+            key,
             id,
             rank: Number(point.rank ?? 0),
             x: Number(point.x ?? 0),
@@ -474,19 +502,39 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
             clearHover();
             return;
           }
-          if (hoverIdRef.current === id) return;
+          if (hoverIdRef.current === key) return;
           clearHover();
-          hoverIdRef.current = id;
+          hoverIdRef.current = key;
           const { x, y } = pointerRef.current;
           hoverTimerRef.current = window.setTimeout(() => {
             hoverTimerRef.current = null;
+            const point = highlitRef.current;
+            const tileSmiles = point?.smiles?.trim() || null;
+            const store = smilesStoreRef.current;
+            const pending = !tileSmiles && Boolean(store && point);
             setHover({
               id,
-              rank: highlitRef.current?.rank ?? 0,
+              key,
+              rank: point?.rank ?? 0,
               x,
               y,
-              smiles: highlitRef.current?.smiles ?? null
+              smiles: tileSmiles,
+              smilesPending: pending
             });
+            if (pending && store && point) {
+              void store.lookup(point).then((found) => {
+                setHover((h) =>
+                  h && h.key === key
+                    ? {
+                        ...h,
+                        id: h.id ?? found?.id ?? null,
+                        smiles: found?.smiles ?? null,
+                        smilesPending: false
+                      }
+                    : h
+                );
+              });
+            }
           }, HOVER_DELAY_MS);
         };
 
@@ -790,10 +838,10 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
 
         {hover && datasetSlug && (
           <MoleculeTooltip
-            key={hover.id}
+            key={hover.key}
             hover={hover}
             structureUrl={
-              hover.smiles?.trim()
+              hover.smiles?.trim() || hover.id == null
                 ? null
                 : structureSvgUrl(datasetSlug, hover.id, TOOLTIP_IMG_W, TOOLTIP_IMG_H)
             }

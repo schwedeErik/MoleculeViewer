@@ -3,7 +3,7 @@
   "order": "ranked",
   "seed": null,
   "tile_size": 50000,
-  "include_smiles": true,
+  "include_smiles": false,
   "built_at": "2026-12-01T16:44:25.833053+00:00",
   "count": 8999908,
   "max_rank": 8999908,
@@ -16,11 +16,15 @@
   "columns": [
     "x",
     "y",
-    "id",
-    "rank",
-    "smiles"
+    "ix",
+    "rank"
   ],
   "source_url_path": "/deepscatter/pubchem9m/ranked",
   "deepscatter_only": true,
-  "notes": "Deepscatter-only import (no Postgres molecule rows)."
+  "notes": "Deepscatter-only import (no Postgres molecule rows).",
+  "tile_format": "ctile-v1",
+  "tile_suffix": ".ctile.gz",
+  "f32_depth": 3,
+  "max_error": 0.0004477375272750854,
+  "smiles_store": "../smiles/index.json"
 }

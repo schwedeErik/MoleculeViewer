@@ -11,7 +11,10 @@
     "noEmit": true,
     "jsx": "react-jsx",
     "strict": true,
-    "types": ["vite/client"]
+    "types": ["vite/client"],
+    "paths": {
+      "apache-arrow": ["./node_modules/apache-arrow/Arrow.dom.d.ts"]
+    }
   },
   "include": ["src"]
 }

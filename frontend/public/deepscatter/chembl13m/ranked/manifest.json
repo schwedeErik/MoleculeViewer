@@ -3,7 +3,7 @@
   "order": "ranked",
   "seed": null,
   "tile_size": 50000,
-  "include_smiles": true,
+  "include_smiles": false,
   "built_at": "2026-11-20T16:25:07.631935+00:00",
   "count": 1358976,
   "max_rank": 1358976,
@@ -16,10 +16,14 @@
   "columns": [
     "x",
     "y",
-    "id",
-    "rank",
-    "smiles"
+    "ix",
+    "rank"
   ],
   "source_url_path": "/deepscatter/chembl13m/ranked",
-  "notes": "Deepscatter LOD follows file row order: ranked = low rank first; shuffled = same points, random order (RQ1 ablation)."
+  "notes": "Deepscatter LOD follows file row order: ranked = low rank first; shuffled = same points, random order (RQ1 ablation).",
+  "tile_format": "ctile-v1",
+  "tile_suffix": ".ctile.gz",
+  "f32_depth": 3,
+  "max_error": 0.0005175425052642823,
+  "smiles_store": "../smiles/index.json"
 }

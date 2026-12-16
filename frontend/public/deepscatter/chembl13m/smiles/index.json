@@ -1,0 +1,13 @@
+{
+  "key": "rank",
+  "base": 1,
+  "count": 1358976,
+  "chunk_size": 2048,
+  "chunks": 664,
+  "path": "{chunk}.txt.gz",
+  "fields": [
+    "id",
+    "smiles"
+  ],
+  "format": "gzip text, one tab-separated line per molecule, ordered by key"
+}

@@ -3,7 +3,7 @@
   "order": "shuffled",
   "seed": 42,
   "tile_size": 50000,
-  "include_smiles": true,
+  "include_smiles": false,
   "built_at": "2026-11-20T16:55:15.966761+00:00",
   "count": 249455,
   "max_rank": 249455,
@@ -16,10 +16,14 @@
   "columns": [
     "x",
     "y",
-    "id",
-    "rank",
-    "smiles"
+    "ix",
+    "rank"
   ],
   "source_url_path": "/deepscatter/zinc250k/shuffled",
-  "notes": "Deepscatter LOD follows file row order: ranked = low rank first; shuffled = same points, random order (RQ1 ablation)."
+  "notes": "Deepscatter LOD follows file row order: ranked = low rank first; shuffled = same points, random order (RQ1 ablation).",
+  "tile_format": "ctile-v1",
+  "tile_suffix": ".ctile.gz",
+  "f32_depth": 3,
+  "max_error": 0.0004181873184204102,
+  "smiles_store": "../smiles/index.json"
 }
