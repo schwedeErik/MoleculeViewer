@@ -164,10 +164,15 @@ export function computeAutoPrefs(
   const sizeAdjust = Math.exp(Math.log(k) * ZOOM_BALANCE);
   const pointSize = (d * dpr) / sizeAdjust;
 
+  const maxPoints = budget ? maxPointsFor(budget.points, budget.sample, xlo, xhi, ylo, yhi, k) : undefined;
+  // Deepscatter's max_ix follows max_points (max_points · k² / zoom_adjust²);
+  // use the one this update sets, not the current one, when inverting alpha.
+  const nextMaxIx = maxPoints != null ? (maxPoints * k * k) / (sizeAdjust * sizeAdjust) : r.max_ix;
+
   return {
     point_size: pointSize,
-    alpha: alphaPrefFor(r, opacity, pointSize, k, dpr),
-    max_points: budget ? maxPointsFor(budget.points, budget.sample, xlo, xhi, ylo, yhi, k) : undefined
+    alpha: alphaPrefFor(r, opacity, pointSize, k, dpr, nextMaxIx),
+    max_points: maxPoints
   };
 }
 
@@ -175,9 +180,16 @@ export function computeAutoPrefs(
  * Deepscatter derives per-point opacity from its `alpha` pref (Renderer.optimal_alpha);
  * invert that formula so the shader ends up with the opacity we want.
  */
-function alphaPrefFor(r: Renderer, opacity: number, pointSize: number, k: number, dpr: number) {
+function alphaPrefFor(
+  r: Renderer,
+  opacity: number,
+  pointSize: number,
+  k: number,
+  dpr: number,
+  maxIx: number
+) {
   const pixelArea = (r.width * r.height) / dpr;
-  const totalIntended = Math.min(r.max_ix, r.dataset.highest_known_ix || 1e10);
+  const totalIntended = Math.min(maxIx, r.dataset.highest_known_ix || 1e10);
   const totalPoints = totalIntended * (1 - (r.discard_share ?? 0));
   const sizeAdjust = Math.exp(Math.log(k) * ZOOM_BALANCE);
   const areaOfPoint = Math.PI * ((sizeAdjust * pointSize) / dpr / 2) ** 2;

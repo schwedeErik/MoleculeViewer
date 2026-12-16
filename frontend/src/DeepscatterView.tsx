@@ -331,7 +331,9 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
         point_size: next.point_size,
         alpha: next.alpha,
         ...(next.max_points != null ? { max_points: next.max_points } : {}),
-        duration: last ? 250 : 0
+        // No transition: Deepscatter applies max_points at once but would tween
+        // alpha, so for a moment the opacity would not match the new budget.
+        duration: 0
       })
       .catch((e) => console.warn('Deepscatter auto density update failed', e));
   }, []);
