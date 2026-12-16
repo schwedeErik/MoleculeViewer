@@ -68,16 +68,16 @@ export function Wordmark() {
 
 export function ThemeToggle() {
   const theme = useTheme();
-  const next = theme === 'dark' ? 'light' : 'dark';
   return (
-    <button
-      type="button"
-      className="btn btn-ghost icon-btn"
-      onClick={() => setTheme(next)}
-      aria-label={`Switch to ${next} mode`}
-      title={`Switch to ${next} mode`}
-    >
-      {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
-    </button>
+    <div className="segmented theme-switch" role="group" aria-label="Colour theme">
+      <button type="button" aria-pressed={theme === 'light'} onClick={() => setTheme('light')}>
+        <SunIcon />
+        Light
+      </button>
+      <button type="button" aria-pressed={theme === 'dark'} onClick={() => setTheme('dark')}>
+        <MoonIcon />
+        Dark
+      </button>
+    </div>
   );
 }

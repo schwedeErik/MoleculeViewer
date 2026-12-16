@@ -15,6 +15,8 @@ import { loadSmilesStore, type SmilesStore } from './smilesStore';
 import { useAppStore } from './store';
 import { MAP_COLORS, RANK_SCALE, rankGradient, useTheme, type Theme } from './theme';
 import { BackIcon, CloseIcon, ThemeToggle, Wordmark } from './ui';
+import { computeAutoPrefs, initialMaxPoints, rankSizeEncoding, ZOOM_BALANCE, type Sample } from './autoDensity';
+import { coreBounds, loadRootTile } from './DatasetPreview';
 import type { DatasetInfo } from './types';
 
 export type DeepscatterViewProps = {
@@ -269,6 +271,11 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   const [lodLevel, setLodLevel] = useState(DEFAULT_LOD_LEVEL);
   const [order, setOrder] = useState<TileOrder>('ranked');
   const [pointSize, setPointSize] = useState(1);
+  const pointSizeRef = useRef(pointSize);
+  pointSizeRef.current = pointSize;
+  const lastAutoRef = useRef<{ point_size: number; alpha: number; max_points?: number } | null>(null);
+  const sampleRef = useRef<Sample | null>(null);
+  const autoTimerRef = useRef<number | null>(null);
   const [status, setStatus] = useState<string>('Loading…');
   const [error, setError] = useState<string | null>(null);
   const [plotReady, setPlotReady] = useState(false);
@@ -286,10 +293,56 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   const tilesReady = Boolean(datasetSlug && ordersAvailable.includes(order));
   const lodLabel = labelForLodLevel(lodLevel);
   const maxPoints = maxPointsForLodLevel(lodLevel);
+  const maxPointsRef = useRef(maxPoints);
+  maxPointsRef.current = maxPoints;
 
   const refreshStatus = useCallback(() => {
     setLiveIx(readLiveMaxIx(plotRef.current));
   }, []);
+
+  /** Re-measure the viewport and update point size and opacity when they drift. */
+  const applyAutoDensity = useCallback(() => {
+    const plot = plotRef.current;
+    if (!plot || !readyRef.current) return;
+    let next;
+    try {
+      next = computeAutoPrefs(plot, maxRankRef.current, pointSizeRef.current, {
+        points: maxPointsRef.current,
+        sample: sampleRef.current
+      });
+    } catch (e) {
+      console.warn('Auto density failed', e);
+      return;
+    }
+    if (!next) return;
+    const last = lastAutoRef.current;
+    const drift = (a: number, b: number) => Math.abs(a - b) / Math.max(1e-9, b);
+    if (
+      last &&
+      drift(next.point_size, last.point_size) < 0.06 &&
+      drift(next.alpha, last.alpha) < 0.1 &&
+      (next.max_points == null || last.max_points == null || drift(next.max_points, last.max_points) < 0.1)
+    ) {
+      return;
+    }
+    lastAutoRef.current = next;
+    void plot
+      .plotAPI({
+        point_size: next.point_size,
+        alpha: next.alpha,
+        ...(next.max_points != null ? { max_points: next.max_points } : {}),
+        duration: last ? 250 : 0
+      })
+      .catch((e) => console.warn('Deepscatter auto density update failed', e));
+  }, []);
+
+  const scheduleAutoDensity = useCallback(() => {
+    if (autoTimerRef.current != null) window.clearTimeout(autoTimerRef.current);
+    autoTimerRef.current = window.setTimeout(() => {
+      autoTimerRef.current = null;
+      applyAutoDensity();
+    }, 180);
+  }, [applyAutoDensity]);
 
   useEffect(() => {
     const ac = new AbortController();
@@ -331,6 +384,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       setPlotReady(false);
       readyRef.current = false;
       smilesStoreRef.current = null;
+      sampleRef.current = null;
       setStatus('Loading map tiles…');
       setLiveIx(null);
       setSelected(null);
@@ -399,6 +453,23 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
           }
         }
 
+        // Start framed on the bulk of the map rather than the full extent,
+        // which far outliers can stretch to many times the cluster size.
+        const root = await loadRootTile(datasetSlug, order);
+        sampleRef.current = root;
+        let startMaxPoints = maxPoints;
+        if (zoomBbox) {
+          const core = root ? coreBounds(root) : null;
+          if (core) {
+            const fullArea = (zoomBbox.x[1] - zoomBbox.x[0]) * (zoomBbox.y[1] - zoomBbox.y[0]);
+            const coreArea = (core.x[1] - core.x[0]) * (core.y[1] - core.y[0]);
+            if (coreArea < fullArea * 0.5) {
+              startMaxPoints = initialMaxPoints(maxPoints, zoomBbox, core);
+              zoomBbox = core;
+            }
+          }
+        }
+
         if (cancelled) return;
 
         el.replaceChildren();
@@ -413,10 +484,10 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
 
         await plot.plotAPI({
           source_url: sourceUrl,
-          max_points: maxPoints,
+          max_points: startMaxPoints,
           alpha: 18,
-          zoom_balance: 0.2,
-          point_size: pointSize,
+          zoom_balance: ZOOM_BALANCE,
+          point_size: 2,
           background_color: MAP_COLORS[themeRef.current].background,
           duration: 600,
           ...(zoomBbox ? { zoom: { bbox: zoomBbox } } : {}),
@@ -426,11 +497,14 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
             color: {
               field: 'rank',
               domain: [1, Math.max(2, maxRank)],
-              range: RANK_SCALE[themeRef.current].range
-            }
+              range: RANK_SCALE[themeRef.current].range,
+              transform: 'log'
+            },
+            size: rankSizeEncoding(maxRank)
           }
         });
         maxRankRef.current = maxRank;
+        lastAutoRef.current = null;
 
         if (cancelled) return;
 
@@ -509,6 +583,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
 
         plot.on_zoom = () => {
           refreshStatus();
+          scheduleAutoDensity();
         };
 
         readyRef.current = true;
@@ -542,27 +617,15 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
     };
     // Intentionally omit maxPoints/pointSize — those update in the next effect.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [datasetSlug, order, tilesReady, selectMolecule, clearHover, refreshStatus]);
+  }, [datasetSlug, order, tilesReady, selectMolecule, clearHover, refreshStatus, scheduleAutoDensity]);
 
+  // Detail or size slider moved: re-derive point budget, size and opacity.
   useEffect(() => {
-    const plot = plotRef.current;
-    if (!plot || !plotReady || !readyRef.current) return;
-    void plot
-      .plotAPI({
-        max_points: maxPoints,
-        point_size: pointSize,
-        alpha: 18,
-        zoom_balance: 0.2,
-        duration: 400,
-        encoding: {}
-      })
-      .then(() => {
-        refreshStatus();
-      })
-      .catch((e) => {
-        console.warn('Deepscatter update failed', e);
-      });
-  }, [maxPoints, pointSize, plotReady, activeDataset?.name, datasetSlug, order, refreshStatus]);
+    if (!plotReady || !readyRef.current) return;
+    lastAutoRef.current = null;
+    applyAutoDensity();
+    refreshStatus();
+  }, [maxPoints, pointSize, plotReady, refreshStatus, applyAutoDensity]);
 
   // Recolour the map when the theme changes: background and rank colour direction.
   useEffect(() => {
@@ -577,7 +640,8 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
           color: {
             field: 'rank',
             domain: [1, Math.max(2, maxRankRef.current)],
-            range: RANK_SCALE[theme].range
+            range: RANK_SCALE[theme].range,
+            transform: 'log'
           }
         }
       })
@@ -589,9 +653,12 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   // Keep the shown-points count current while tiles stream in after zoom / LOD changes.
   useEffect(() => {
     if (!plotReady) return;
-    const id = window.setInterval(refreshStatus, 750);
+    const id = window.setInterval(() => {
+      refreshStatus();
+      applyAutoDensity();
+    }, 750);
     return () => window.clearInterval(id);
-  }, [plotReady, refreshStatus]);
+  }, [plotReady, refreshStatus, applyAutoDensity]);
 
   const stopMapGesture: React.DOMAttributes<HTMLInputElement> = {
     onPointerDown: (e) => e.stopPropagation(),
@@ -692,20 +759,23 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
           <span className="toolbar-value">{maxPoints.toLocaleString()} points</span>
         </label>
 
-        <label className="toolbar-group">
+        <label
+          className="toolbar-group"
+          title="Point size and opacity adapt to how densely points fill the screen; top-ranked molecules are drawn larger. Use this to fine-tune."
+        >
           <span className="toolbar-label">Point size</span>
           <input
             type="range"
-            min={0.25}
+            min={0.5}
             max={2}
             step={0.25}
             value={pointSize}
             onChange={(e) => setPointSize(Number(e.target.value))}
-            style={{ width: 88 }}
+            style={{ width: 80 }}
             {...stopMapGesture}
           />
-          <span className="toolbar-value" style={{ minWidth: '2.5em' }}>
-            {pointSize}×
+          <span className="toolbar-value" style={{ minWidth: '3.6em' }}>
+            {pointSize === 1 ? 'Auto' : `Auto ×${pointSize}`}
           </span>
         </label>
 
@@ -876,12 +946,13 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
         {plotReady && maxRankShown > 0 && (
           <div className="float-panel map-legend" aria-label="Colour legend">
             <div className="legend-title">
-              <span>Rank</span>
+              <span>Rank (log scale)</span>
               <span>1 is most representative</span>
             </div>
             <div className="legend-bar" style={{ background: rankGradient(theme) }} />
             <div className="legend-ends">
               <span>1</span>
+              {maxRankShown >= 1000 && <span>{Math.round(Math.sqrt(maxRankShown)).toLocaleString()}</span>}
               <span>{maxRankShown.toLocaleString()}</span>
             </div>
             {liveIx != null && (

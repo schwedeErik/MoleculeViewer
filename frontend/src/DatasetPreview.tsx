@@ -9,7 +9,7 @@ type PreviewPoints = { x: Float32Array; y: Float32Array; rank: Float32Array };
 const cache = new Map<string, Promise<PreviewPoints | null>>();
 
 /** The root tile (~1,000 top-ranked points) of a dataset's tile tree. */
-function loadRootTile(slug: string, order: string): Promise<PreviewPoints | null> {
+export function loadRootTile(slug: string, order: string): Promise<PreviewPoints | null> {
   const key = `${slug}/${order}`;
   let p = cache.get(key);
   if (!p) {
@@ -54,6 +54,30 @@ function rankColor(theme: Theme, t: number): string {
 
 function quantile(sorted: Float32Array, q: number): number {
   return sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor(q * (sorted.length - 1))))];
+}
+
+/**
+ * Bounding box of the bulk of the map, from the root tile: the q..1-q
+ * quantiles plus padding (3% by default: the top-ranked points include
+ * many outliers). Used to frame the first view so a few far outliers
+ * do not shrink the clusters to a dot.
+ */
+export function coreBounds(
+  pts: PreviewPoints,
+  q = 0.03,
+  pad = 0.15
+): { x: [number, number]; y: [number, number] } | null {
+  if (pts.x.length < 20) return null;
+  const xs = Float32Array.from(pts.x).sort();
+  const ys = Float32Array.from(pts.y).sort();
+  const x0 = quantile(xs, q);
+  const x1 = quantile(xs, 1 - q);
+  const y0 = quantile(ys, q);
+  const y1 = quantile(ys, 1 - q);
+  const px = (x1 - x0) * pad;
+  const py = (y1 - y0) * pad;
+  if (!(x1 > x0 && y1 > y0)) return null;
+  return { x: [x0 - px, x1 + px], y: [y0 - py, y1 + py] };
 }
 
 function draw(canvas: HTMLCanvasElement, pts: PreviewPoints, theme: Theme) {
