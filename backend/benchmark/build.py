@@ -18,6 +18,7 @@ Stages (``python -m benchmark --dataset <slug> --stage <stage>``), in order:
     app/smiles/           SMILES store: gzip chunks by rank (``scripts/compact_deepscatter_tiles.py``)
     app/embeddings/       embedding store: float16 chunks by rank (``EMBED_STORE`` below)
     app/dataset.json      catalog entry for the app
+    <slug>-app.tar.zst    app/ as one compressed file, for the download (``pack``)
 
 Then the usual benchmark stages (``features``, ``score``, ``report``) score the rankings on it.
 ``app/`` is what gets downloaded and imported locally (``scripts/import_map.py``); the CSV stays
@@ -342,7 +343,32 @@ def export(slug: str, *, name: str | None = None, csv_embedding: bool = True) ->
     (app / "dataset.json").write_text(json.dumps(entry, indent=2) + "\n")
     size = sum(p.stat().st_size for p in app.rglob("*") if p.is_file())
     print(f"  app files: {app} ({size / 1e9:.2f} GB) in {time.time() - t0:.0f}s", flush=True)
+    pack(slug)
     return out
+
+
+def archive_path(slug: str) -> Path:
+    return maps_dir(slug) / f"{slug}-app.tar.zst"
+
+
+def pack(slug: str) -> Path:
+    """app/ as one zstd-compressed tar next to it, for a single-file download (fetch_map.sh)."""
+    import tarfile
+
+    import pyarrow as pa
+
+    app = maps_dir(slug) / "app"
+    if not (app / "dataset.json").is_file():
+        raise SystemExit(f"no exported app files in {app}")
+    dest = archive_path(slug)
+    part = dest.with_name(dest.name + ".part")
+    t0 = time.time()
+    with pa.CompressedOutputStream(str(part), "zstd") as stream, tarfile.open(fileobj=stream, mode="w|") as tar:
+        tar.add(app, arcname="app")
+    part.replace(dest)
+    size = sum(p.stat().st_size for p in app.rglob("*") if p.is_file())
+    print(f"  archive: {dest} ({dest.stat().st_size / 1e9:.2f} GB of {size / 1e9:.2f} GB) in {time.time() - t0:.0f}s", flush=True)
+    return dest
 
 
 if __name__ == "__main__":
@@ -351,9 +377,9 @@ if __name__ == "__main__":
     import argparse
 
     ap = argparse.ArgumentParser(prog="python -m benchmark.build")
-    ap.add_argument("stage", choices=["umap"])
+    ap.add_argument("stage", choices=["umap", "pack"])
     ap.add_argument("--dataset", required=True)
     a = ap.parse_args()
     t = time.time()
-    project(a.dataset)
+    (project if a.stage == "umap" else pack)(a.dataset)
     print(f"done in {time.time() - t:.0f}s", flush=True)
