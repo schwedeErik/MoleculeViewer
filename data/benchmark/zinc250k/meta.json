@@ -2,25 +2,6 @@
   "dataset": "zinc250k",
   "n": 249455,
   "n_scaffolds": 129959,
-  "rankings": [
-    "live",
-    "fixed",
-    "stratified",
-    "shuffled"
-  ],
-  "shuffle_seeds": 10,
-  "properties": [
-    "mw",
-    "logp",
-    "tpsa",
-    "hbd",
-    "hba",
-    "rot_bonds",
-    "rings",
-    "fsp3",
-    "qed"
-  ],
-  "grid": 48,
   "n_views": 161,
   "k_ladder": [
     100,
@@ -34,5 +15,26 @@
     50000,
     100000
   ],
-  "seconds": 349.6
+  "rankings": [
+    "live",
+    "fixed",
+    "tanimoto_diversity",
+    "tanimoto_coverage",
+    "tanimoto_herding",
+    "stratified",
+    "shuffled"
+  ],
+  "shuffle_seeds": 8,
+  "properties": [
+    "mw",
+    "logp",
+    "tpsa",
+    "hbd",
+    "hba",
+    "rot_bonds",
+    "rings",
+    "fsp3",
+    "qed"
+  ],
+  "grid": 48
 }

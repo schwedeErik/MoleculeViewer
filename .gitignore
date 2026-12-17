@@ -70,3 +70,4 @@ data/benchmark/*_sub*/
 
 # ---- Uploaded datasets (backend import jobs) ----
 data/uploads/
+data/benchmark/*/parts/

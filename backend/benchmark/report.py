@@ -16,7 +16,16 @@ from .rankings import RANKINGS
 from .viewports import BUDGETS, VIEW_METRICS
 
 BASELINE = "shuffled"
-COLOURS = {"live": "#D85A30", "fixed": "#1D9E75", "stratified": "#534AB7"}
+COLOURS = {
+    "live": "#D85A30",
+    "fixed": "#1D9E75",
+    "stratified": "#534AB7",
+    "tanimoto_diversity": "#D4537E",
+    "tanimoto_coverage": "#185FA5",
+    "tanimoto_herding": "#BA7517",
+    "embed_herding": "#0F766E",
+    "embed_typicality": "#9A3412",
+}
 
 
 def _gap(df: pd.DataFrame, metrics: tuple[Metric, ...], keys: list[str]) -> pd.DataFrame:
@@ -45,9 +54,13 @@ def _label(name: str) -> str:
 
 
 def _plot_global(raw: pd.DataFrame, out: Path) -> None:
-    fig, axes = plt.subplots(2, 3, figsize=(14, 8))
-    for ax, m in zip(axes.flat, GLOBAL_METRICS):
-        per = raw.groupby(["ranking", "k"])[m.name].agg(["mean", "std"]).reset_index()
+    metrics = [m for m in GLOBAL_METRICS if raw[m.name].notna().any()]
+    rows = -(-len(metrics) // 3)
+    fig, axes = plt.subplots(rows, 3, figsize=(15, 4 * rows), squeeze=False)
+    for ax in axes.flat[len(metrics):]:
+        ax.set_visible(False)
+    for ax, m in zip(axes.flat, metrics):
+        per = raw.dropna(subset=[m.name]).groupby(["ranking", "k"])[m.name].agg(["mean", "std"]).reset_index()
         base = per[per.ranking == BASELINE]
         ax.fill_between(base.k, base["mean"] - 2 * base["std"], base["mean"] + 2 * base["std"],
                         color="#888780", alpha=0.25, label="Shuffled ±2σ")
@@ -129,7 +142,7 @@ def write(raw_global: pd.DataFrame, raw_views: pd.DataFrame, out: Path, meta: di
     raw_global.to_csv(out / "raw_global.csv", index=False)
     raw_views.to_csv(out / "raw_viewports.csv", index=False)
 
-    g_gap = _gap(raw_global, GLOBAL_METRICS, ["k"])
+    g_gap = _gap(raw_global, GLOBAL_METRICS, ["k"]).dropna(subset=["value"])
     v_gap = _gap(raw_views, VIEW_METRICS, ["level", "budget"])
     g_gap.to_csv(out / "gap_global.csv", index=False)
     v_gap.to_csv(out / "gap_viewports.csv", index=False)
@@ -166,8 +179,10 @@ def write(raw_global: pd.DataFrame, raw_views: pd.DataFrame, out: Path, meta: di
 {meta['n']:,} molecules, {meta['n_scaffolds']:,} scaffolds. Rankings: {', '.join(_label(r) for r in meta['rankings'])}.
 
 Scores are **gap closed** against the mean of {meta['shuffle_seeds']} shuffled orders: 0 = no better than random,
-1 = ideal value, negative = worse than random. Rankings see only MACCS bits; coverage and
-redundancy are measured in ECFP4 Tanimoto, chemistry in Bemis–Murcko scaffolds, distribution in
+1 = ideal value, negative = worse than random. MACCS rankings see only MACCS bits; Tanimoto
+rankings see ECFP4, so for them the ECFP4 columns (`cov_*`, `covered_04`, `redundancy`) are their own
+space and only the atom-pair columns (`ap_*`) are held out. Coverage and redundancy are measured in
+ECFP4 and atom-pair Tanimoto, chemistry in Bemis–Murcko scaffolds, distribution in
 RDKit properties ({', '.join(meta['properties'])}), and screen metrics on a {meta['grid']}×{meta['grid']}
 grid inside {meta['n_views']} random viewports.
 

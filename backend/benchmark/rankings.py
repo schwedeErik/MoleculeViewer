@@ -7,6 +7,8 @@ are run over several seeds so the report can show their spread.
 
 from __future__ import annotations
 
+import os
+
 from dataclasses import dataclass
 from typing import Callable
 
@@ -33,7 +35,9 @@ def _cached(bundle: Bundle, key: str, compute: Callable[[], np.ndarray]) -> np.n
         if len(arr) == bundle.n:
             return arr
     arr = compute()
-    np.save(path, arr)
+    tmp = path.with_name(f".{path.stem}.{os.getpid()}.tmp.npy")
+    np.save(tmp, arr)
+    os.replace(tmp, path)  # atomic: parallel jobs may compute the same cache
     return arr
 
 
@@ -48,6 +52,53 @@ def fixed(bundle: Bundle, seed: int) -> np.ndarray:
 
     ranks = _cached(bundle, "rank_fixed", lambda: rank_molecules(bundle.maccs))
     return np.argsort(ranks, kind="stable")
+
+
+def tanimoto_diversity(bundle: Bundle, seed: int) -> np.ndarray:
+    """ECFP4 Tanimoto farthest-first (pivots by exact FPS, FPS inside each pivot's cell)."""
+    from app.services.tanimoto_ranking import diversity_order
+
+    return _cached(bundle, "order_tanimoto_diversity", lambda: diversity_order(bundle.ecfp_words, bundle.ecfp_count))
+
+
+def tanimoto_coverage(bundle: Bundle, seed: int) -> np.ndarray:
+    """ECFP4 Tanimoto representative-first (greedy medoids per cell, cells by size)."""
+    from app.services.tanimoto_ranking import coverage_order
+
+    return _cached(bundle, "order_tanimoto_coverage", lambda: coverage_order(bundle.ecfp_words, bundle.ecfp_count))
+
+
+def tanimoto_herding(bundle: Bundle, seed: int) -> np.ndarray:
+    """ECFP4 Tanimoto kernel herding inside pivot cells, cells in proportion to size."""
+    from app.services.tanimoto_ranking import herding_order
+
+    return _cached(bundle, "order_tanimoto_herding", lambda: herding_order(bundle.ecfp_words, bundle.ecfp_count))
+
+
+def embed_herding(bundle: Bundle, seed: int) -> np.ndarray:
+    """Whole-dataset kernel herding on MoLFormer embeddings (no pivot cells)."""
+    from app.services.embedding_ranking import herding_order
+
+    from .embeddings import load as load_embeddings
+
+    return _cached(
+        bundle,
+        "order_embed_herding",
+        lambda: herding_order(load_embeddings(bundle.slug, bundle.smiles)),
+    )
+
+
+def embed_typicality(bundle: Bundle, seed: int) -> np.ndarray:
+    """Most typical molecule first on MoLFormer embeddings — the ablation for embed_herding."""
+    from app.services.embedding_ranking import typicality_order
+
+    from .embeddings import load as load_embeddings
+
+    return _cached(
+        bundle,
+        "order_embed_typicality",
+        lambda: typicality_order(load_embeddings(bundle.slug, bundle.smiles)),
+    )
 
 
 def shuffled(bundle: Bundle, seed: int) -> np.ndarray:
@@ -83,6 +134,11 @@ RANKINGS: dict[str, Ranking] = {
     for r in (
         Ranking("live", "Live ranking", live),
         Ranking("fixed", "Fixed ranking", fixed),
+        Ranking("tanimoto_diversity", "Tanimoto diversity", tanimoto_diversity),
+        Ranking("tanimoto_coverage", "Tanimoto coverage", tanimoto_coverage),
+        Ranking("tanimoto_herding", "Tanimoto herding", tanimoto_herding),
+        Ranking("embed_herding", "Embedding herding", embed_herding),
+        Ranking("embed_typicality", "Embedding typicality", embed_typicality),
         Ranking("stratified", "Stratified random", stratified, seeds=tuple(range(5))),
         Ranking("shuffled", "Shuffled", shuffled, seeds=tuple(range(10)), baseline=True),
     )

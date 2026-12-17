@@ -1,0 +1,38 @@
+{
+  "dataset": "zinc10k",
+  "n": 10000,
+  "n_scaffolds": 7881,
+  "n_views": 161,
+  "k_ladder": [
+    100,
+    250,
+    500,
+    1000,
+    2500,
+    5000
+  ],
+  "rankings": [
+    "live",
+    "fixed",
+    "tanimoto_diversity",
+    "tanimoto_coverage",
+    "tanimoto_herding",
+    "embed_herding",
+    "embed_typicality",
+    "stratified",
+    "shuffled"
+  ],
+  "shuffle_seeds": 10,
+  "properties": [
+    "mw",
+    "logp",
+    "tpsa",
+    "hbd",
+    "hba",
+    "rot_bonds",
+    "rings",
+    "fsp3",
+    "qed"
+  ],
+  "grid": 48
+}

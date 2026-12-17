@@ -1,5 +1,8 @@
 """Load a dataset and the features the benchmark scores with.
 
+``prepare_input`` exports what is needed from Postgres into one file, so the
+benchmark can run where there is no database (see ``benchmark/slurm``).
+
 Rankings only ever see MACCS bits and map coordinates. The scoring uses
 representations they do not see: ECFP4 fingerprints (Tanimoto), Bemis–Murcko
 scaffolds and RDKit physicochemical properties. Features are computed once
@@ -40,6 +43,9 @@ class Bundle:
     live_rank: np.ndarray  # (n,) rank currently deployed
     ecfp: np.ndarray  # (n, 2048) uint8 0/1 — held-out fingerprint
     ecfp_count: np.ndarray  # (n,) on-bits per molecule
+    ecfp_words: np.ndarray  # (n, 32) uint64, packed ECFP4 for fast Tanimoto (rankings may use it)
+    ap: np.ndarray  # (n, 2048) uint8 0/1 — atom-pair fingerprint, never used by any ranking
+    ap_count: np.ndarray
     scaffold_id: np.ndarray  # (n,) int32, Bemis–Murcko scaffold (−1 = invalid SMILES)
     n_scaffolds: int
     props: np.ndarray  # (n, len(PROPERTY_NAMES)) float32, NaN where RDKit failed
@@ -86,10 +92,37 @@ def _features_for_chunk(smiles: list[str]):
     return fps, props, scaffolds
 
 
-def _compute_features(smiles: np.ndarray):
+def _ap_for_chunk(smiles: list[str]):
+    from rdkit import Chem, RDLogger
+    from rdkit.Chem import rdFingerprintGenerator
+
+    RDLogger.DisableLog("rdApp.*")
+    gen = rdFingerprintGenerator.GetAtomPairGenerator(fpSize=ECFP_BITS)
+    out = np.zeros((len(smiles), ECFP_BITS // 8), dtype=np.uint8)
+    for i, smi in enumerate(smiles):
+        mol = Chem.MolFromSmiles(smi) if smi else None
+        if mol is not None:
+            out[i] = np.packbits(gen.GetFingerprintAsNumPy(mol).astype(np.uint8))
+    return out
+
+
+def _workers() -> int:
+    """Cores this process may use (respects Slurm's allocation, unlike os.cpu_count)."""
+    try:
+        n = len(os.sched_getaffinity(0))
+    except AttributeError:
+        n = os.cpu_count() or 2
+    return max(1, n - 1) if n > 2 else 1
+
+
+def _parallel(fn, smiles: np.ndarray):
     chunks = [smiles[i : i + 5000].tolist() for i in range(0, len(smiles), 5000)]
-    with Pool(max(1, (os.cpu_count() or 2) - 1)) as pool:
-        parts = pool.map(_features_for_chunk, chunks)
+    with Pool(_workers()) as pool:
+        return pool.map(fn, chunks)
+
+
+def _compute_features(smiles: np.ndarray):
+    parts = _parallel(_features_for_chunk, smiles)
     fps = np.concatenate([p[0] for p in parts])
     props = np.concatenate([p[1] for p in parts])
     scaffold_smiles = [s for p in parts for s in p[2]]
@@ -118,8 +151,22 @@ def _load_coordinates(slug: str, ids: np.ndarray, database_url: str) -> np.ndarr
     return xy
 
 
-def load(slug: str, *, refresh: bool = False) -> Bundle:
-    """Load ids, live ranks, MACCS bits and SMILES (from the RQ1 cache or Postgres) plus benchmark features."""
+def _save_npz(path: Path, **arrays) -> None:
+    """Write atomically, so parallel jobs never read a half-written cache file."""
+    tmp = path.with_name(f".{path.stem}.{os.getpid()}.tmp.npz")
+    np.savez_compressed(tmp, **arrays)
+    os.replace(tmp, path)
+
+
+def input_path(slug: str) -> Path:
+    return cache_dir() / f"{slug}_input.npz"
+
+
+def prepare_input(slug: str) -> Path:
+    """Write everything the benchmark needs from Postgres into one file (ids, live ranks, MACCS, SMILES, map coordinates).
+
+    With that file present the benchmark runs without a database, e.g. on a cluster.
+    """
     import sys
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -127,33 +174,64 @@ def load(slug: str, *, refresh: bool = False) -> Bundle:
 
     database_url = os.environ.get("DATABASE_URL", "postgresql://app:app@localhost:5432/molecules")
     base = rq1.load_dataset(database_url, slug)
+    print(f"  loading map coordinates for {len(base.ids):,} molecules…", flush=True)
+    xy = _load_coordinates(slug, base.ids, database_url)
+    path = input_path(slug)
+    _save_npz(
+        path,
+        ids=base.ids,
+        live_rank=base.ranks,
+        maccs=base.embeddings.astype(np.uint8),
+        smiles=np.asarray(base.smiles, dtype=object),
+        xy=xy,
+    )
+    return path
+
+
+def load(slug: str, *, refresh: bool = False) -> Bundle:
+    """Load the dataset input (see prepare_input) plus the benchmark's cached features."""
+    if not input_path(slug).is_file():
+        prepare_input(slug)
+    inp = np.load(input_path(slug), allow_pickle=True)
+    ids, smiles = inp["ids"], inp["smiles"]
 
     path = cache_dir() / f"{slug}_features.npz"
     if path.is_file() and not refresh:
         f = np.load(path)
-        if len(f["ids"]) != len(base.ids) or not np.array_equal(f["ids"], base.ids):
+        if not np.array_equal(f["ids"], ids):
             raise RuntimeError(f"{path} does not match the dataset; rerun with --refresh")
-        fps_packed, props, scaffold_id, xy = f["ecfp_packed"], f["props"], f["scaffold_id"], f["xy"]
+        fps_packed, props, scaffold_id = f["ecfp_packed"], f["props"], f["scaffold_id"]
     else:
         t0 = time.time()
-        print(f"  computing ECFP4, scaffolds and properties for {len(base.ids):,} molecules…", flush=True)
-        fps_packed, props, scaffold_id = _compute_features(base.smiles)
-        print(f"  features in {time.time() - t0:.0f}s; loading map coordinates…", flush=True)
-        xy = _load_coordinates(slug, base.ids, database_url)
-        np.savez_compressed(
-            path, ids=base.ids, ecfp_packed=fps_packed, props=props, scaffold_id=scaffold_id, xy=xy
-        )
+        print(f"  computing ECFP4, scaffolds and properties for {len(ids):,} molecules on {_workers()} cores…", flush=True)
+        fps_packed, props, scaffold_id = _compute_features(smiles)
+        _save_npz(path, ids=ids, ecfp_packed=fps_packed, props=props, scaffold_id=scaffold_id)
+        print(f"  features in {time.time() - t0:.0f}s", flush=True)
+
+    ap_path = cache_dir() / f"{slug}_atompair.npz"
+    if ap_path.is_file() and not refresh:
+        ap_packed = np.load(ap_path)["ap_packed"]
+    else:
+        t0 = time.time()
+        print(f"  computing atom-pair fingerprints for {len(ids):,} molecules…", flush=True)
+        ap_packed = np.concatenate(_parallel(_ap_for_chunk, smiles))
+        _save_npz(ap_path, ap_packed=ap_packed)
+        print(f"  atom pairs in {time.time() - t0:.0f}s", flush=True)
 
     ecfp = np.unpackbits(fps_packed, axis=1)
+    ap = np.unpackbits(ap_packed, axis=1)
     return Bundle(
         slug=slug,
-        ids=base.ids,
-        smiles=base.smiles,
-        maccs=base.embeddings,
-        xy=xy,
-        live_rank=base.ranks,
+        ids=ids,
+        smiles=smiles,
+        maccs=inp["maccs"].astype(np.float32),
+        xy=inp["xy"],
+        live_rank=inp["live_rank"],
         ecfp=ecfp,
         ecfp_count=ecfp.sum(axis=1, dtype=np.int32),
+        ecfp_words=np.ascontiguousarray(fps_packed).view(np.uint64),
+        ap=ap,
+        ap_count=ap.sum(axis=1, dtype=np.int32),
         scaffold_id=scaffold_id,
         n_scaffolds=int(scaffold_id.max()) + 1,
         props=props,
@@ -176,6 +254,9 @@ def subset(bundle: Bundle, n: int, seed: int = 0) -> Bundle:
         live_rank=bundle.live_rank[idx],
         ecfp=bundle.ecfp[idx],
         ecfp_count=bundle.ecfp_count[idx],
+        ecfp_words=bundle.ecfp_words[idx],
+        ap=bundle.ap[idx],
+        ap_count=bundle.ap_count[idx],
         scaffold_id=new_sid,
         n_scaffolds=int(new_sid.max()) + 1,
         props=bundle.props[idx],
