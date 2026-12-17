@@ -60,9 +60,17 @@ def write_manifest(slug: str, order: str, manifest: dict) -> Path:
     return path
 
 
+#: Stores next to the tile trees of a compact dataset (``<slug>/smiles/``, ``<slug>/embeddings/``),
+#: which the tile manifests point to as ``../smiles/index.json`` etc.
+SIDECAR_STORES = {"smiles", "embeddings"}
+
+
 def resolve_tile_file(slug: str, order: str, relative: str) -> Path | None:
-    """Resolve a path under the tile tree; reject path traversal."""
-    root = dataset_tiles_dir(slug, order).resolve()
+    """Resolve a path under the tile tree or a sidecar store; reject path traversal."""
+    if order in SIDECAR_STORES:
+        root = (deepscatter_root() / slug / order).resolve()
+    else:
+        root = dataset_tiles_dir(slug, order).resolve()
     if not root.is_dir():
         return None
     candidate = (root / relative).resolve()

@@ -10,6 +10,12 @@ Stages, for running in parallel on a cluster (see ``benchmark/slurm/README.md``)
 
     python -m benchmark --dataset chembl13m --stage prepare      # locally: export from Postgres
 
+A dataset can instead be built on the cluster from a Hugging Face SMILES set (see build.py)::
+
+    python -m benchmark --dataset zinc250k_mf --stage download --repo-id edmanft/zinc250k
+    python -m benchmark --dataset zinc250k_mf --stage umap       # after embed and rank
+    python -m benchmark --dataset zinc250k_mf --stage export --name "ZINC 250k (MoLFormer)"
+
     python -m benchmark --dataset chembl13m --stage features     # fingerprints, scaffolds, properties
     python -m benchmark --dataset chembl13m --stage embed        # MoLFormer embeddings (GPU)
     python -m benchmark --dataset chembl13m --stage rank         # embedding orders, e.g. herding (GPU)
@@ -144,12 +150,18 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dataset", default="zinc250k")
     ap.add_argument("--rankings", nargs="+", default=list(RANKINGS), choices=list(RANKINGS))
-    ap.add_argument("--stage", choices=["prepare", "all", "features", "embed", "rank", "score", "ae", "report"], default="all")
+    ap.add_argument("--stage", choices=["prepare", "download", "all", "features", "embed", "rank", "umap", "export", "score", "ae", "report"], default="all")
     ap.add_argument("--task", type=int, help="score only this task index (see --list-tasks)")
     ap.add_argument("--list-tasks", action="store_true")
     ap.add_argument("--list-gpu", action="store_true", help="print the selected rankings that need --stage rank")
     ap.add_argument("--quick", type=int, default=0, help="use a random subset of this many molecules")
     ap.add_argument("--refresh", action="store_true", help="recompute cached features")
+    ap.add_argument("--repo-id", help="download: Hugging Face dataset id")
+    ap.add_argument("--column", default="smiles", help="download: SMILES column")
+    ap.add_argument("--splits", nargs="+", default=["train"], help="download: dataset splits to concatenate")
+    ap.add_argument("--limit", type=int, default=0, help="download: keep at most this many rows (0 = all)")
+    ap.add_argument("--name", help="export: display name in the app")
+    ap.add_argument("--no-csv-embedding", action="store_true", help="export: leave the embedding out of the CSV")
     args = ap.parse_args()
 
     todo = tasks(args.rankings)
@@ -169,6 +181,19 @@ def main() -> None:
     if args.stage == "prepare":
         print(f"exported {data.prepare_input(args.dataset)}")
         return
+    if args.stage in ("download", "umap", "export"):
+        from . import build
+
+        if args.stage == "download":
+            if not args.repo_id:
+                raise SystemExit("--stage download needs --repo-id")
+            build.download(args.dataset, args.repo_id, args.column, args.splits, args.limit)
+        elif args.stage == "umap":
+            build.project(args.dataset)
+        else:
+            build.export(args.dataset, name=args.name, csv_embedding=not args.no_csv_embedding)
+        print(f"done in {time.time() - t0:.0f}s")
+        return
     slug = args.dataset if not args.quick else f"{args.dataset}_sub{args.quick}"
     if args.stage == "embed":
         from . import embeddings
@@ -184,7 +209,7 @@ def main() -> None:
         return
     if args.stage in ("all", "features", "score", "ae"):
         print(f"loading {args.dataset}…", flush=True)
-        bundle = data.load(args.dataset, refresh=args.refresh)
+        bundle = data.load(args.dataset, refresh=args.refresh, coordinates=args.stage != "features")
         if args.quick:
             bundle = data.subset(bundle, args.quick)
         print(f"  {bundle.n:,} molecules, {bundle.n_scaffolds:,} scaffolds ({time.time() - t0:.0f}s)", flush=True)

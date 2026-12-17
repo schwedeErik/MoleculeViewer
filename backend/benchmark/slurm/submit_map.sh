@@ -1,0 +1,71 @@
+#!/bin/bash
+# Build a MoLFormer map from a Hugging Face SMILES set and benchmark its rankings, as chained jobs:
+#
+#   download (CPU) ─┬─> embed (GPU) ─┬─> rank (GPU, herding) ─┬─> export (CPU: CSV, tiles, stores)
+#                   │                └─> umap (CPU) ──────────┤
+#                   └─> features (CPU) ───────────────────────┴─> score array (CPU) -> report
+#
+#   bash backend/benchmark/slurm/submit_map.sh zinc       # ZINC 250k   -> slug zinc250k_mf
+#   bash backend/benchmark/slurm/submit_map.sh chembl     # ChEMBL 2025 -> slug chembl_mf
+#   bash backend/benchmark/slurm/submit_map.sh pubchem    # PubChem 10M -> slug pubchem10m_mf
+#
+# Every preset value can be overridden, e.g. the source dataset:
+#   REPO_ID=<hf-dataset> COLUMN=smiles SPLITS="train" LIMIT=0 SLUG=my_mf NAME="My map" bash … custom
+# Further: RANKINGS="…" (benchmark rankings; 'live' never applies here), HERD_PICKS=<n> (herding
+# depth; default n/2), NO_CSV_EMBEDDING=1, BENCH=0 (map only), RANK_GPU / EMBED_GPU (default v100),
+# ACCOUNT=<name>. Then fetch locally with backend/scripts/fetch_map.sh <slug>.
+set -euo pipefail
+PRESET="${1:?usage: $0 zinc|chembl|pubchem|custom}"
+ALL_BUT_LIVE="embed_herding embed_typicality fixed tanimoto_diversity tanimoto_coverage tanimoto_herding stratified shuffled"
+
+case "$PRESET" in
+  zinc)
+    : "${REPO_ID:=edmanft/zinc250k}" "${SPLITS:=train}" "${SLUG:=zinc250k_mf}" "${NAME:=ZINC 250k (MoLFormer)}"
+    : "${RANKINGS:=$ALL_BUT_LIVE}" ;;
+  chembl)
+    # Randomised SMILES: several rows per molecule; download canonicalises and keeps one each.
+    : "${REPO_ID:=fabikru/chembl-2025-randomized-smiles-cleaned-explicit-hs}" "${SPLITS:=train test}"
+    : "${SLUG:=chembl_mf}" "${NAME:=ChEMBL (MoLFormer)}" "${RANKINGS:=$ALL_BUT_LIVE}"
+    : "${SCORE_MEM:=96G}" "${SCORE_TIME:=24:00:00}" ;;
+  pubchem)
+    : "${REPO_ID:=sagawa/pubchem-10m-canonicalized}" "${SPLITS:=train validation}"
+    : "${SLUG:=pubchem10m_mf}" "${NAME:=PubChem 10M (MoLFormer)}"
+    # 1M herded picks (~5-6 h on a V100 in half precision); the rest follows in random order.
+    : "${HERD_PICKS:=1000000}"
+    # Tanimoto rankings are left out: their cell searches on 10M would take days per ranking.
+    : "${RANKINGS:=embed_herding embed_typicality fixed stratified shuffled}"
+    : "${EMBED_TIME:=12:00:00}" "${EMBED_MEM:=96G}" "${RANK_TIME:=24:00:00}" "${RANK_MEM:=96G}"
+    : "${UMAP_MEM:=256G}" "${UMAP_TIME:=48:00:00}" "${EXPORT_MEM:=192G}" "${EXPORT_TIME:=24:00:00}"
+    : "${FEATURES_MEM:=192G}" "${FEATURES_TIME:=08:00:00}" "${SCORE_MEM:=192G}" "${SCORE_TIME:=48:00:00}" ;;
+  custom) : "${REPO_ID:?set REPO_ID}" "${SLUG:?set SLUG}" "${NAME:=$SLUG}" "${RANKINGS:=$ALL_BUT_LIVE}" ;;
+  *) echo "unknown preset $PRESET (zinc|chembl|pubchem|custom)" >&2; exit 1 ;;
+esac
+: "${COLUMN:=smiles}" "${LIMIT:=0}" "${SPLITS:=train}"
+
+cd "$(dirname "$0")/../.."   # backend/
+mkdir -p logs
+source benchmark/slurm/env.sh
+
+EXPORTS="ALL,DATASET=$SLUG,RANKINGS=$RANKINGS,REPO_ID=$REPO_ID,COLUMN=$COLUMN,SPLITS=$SPLITS,LIMIT=$LIMIT,NAME=$NAME,HERD_PICKS=${HERD_PICKS:-},NO_CSV_EMBEDDING=${NO_CSV_EMBEDDING:-}"
+BASE=(--parsable --export="$EXPORTS")
+[ -n "${ACCOUNT:-}" ] && BASE+=(--account="$ACCOUNT")
+gres() { [ "$1" = "any" ] && echo "--gres=gpu:1" || echo "--gres=gpu:$1:1"; }
+# res <PREFIX>: --mem/--time overrides from <PREFIX>_MEM / <PREFIX>_TIME, if set
+res() { local m="${1}_MEM" t="${1}_TIME"; [ -n "${!m:-}" ] && echo "--mem=${!m}"; [ -n "${!t:-}" ] && echo "--time=${!t}"; true; }
+sub() { sbatch "${BASE[@]}" "$@"; }
+
+D=$(sub $(res DOWNLOAD) benchmark/slurm/download.slurm)
+E=$(sub $(res EMBED) "$(gres "${EMBED_GPU:-v100}")" --dependency=afterok:"$D" benchmark/slurm/embed.slurm)
+K=$(sub $(res RANK) "$(gres "${RANK_GPU:-v100}")" --dependency=afterok:"$E" benchmark/slurm/rank.slurm)
+U=$(sub $(res UMAP) --dependency=afterok:"$E" benchmark/slurm/umap.slurm)
+X=$(sub $(res EXPORT) --dependency=afterok:"$K:$U" benchmark/slurm/export.slurm)
+echo "$SLUG from $REPO_ID [$SPLITS]"
+echo "  download $D -> embed $E (GPU) -> rank $K (GPU) + umap $U -> export $X"
+if [ "${BENCH:-1}" = "1" ]; then
+  N=$(python -m benchmark --dataset "$SLUG" --list-tasks --rankings $RANKINGS | wc -l)
+  F=$(sub $(res FEATURES) --dependency=afterok:"$D" benchmark/slurm/features.slurm)
+  S=$(sub $(res SCORE) --dependency=afterok:"$F:$K:$U" --array=0-$((N - 1)) benchmark/slurm/score.slurm)
+  R=$(sub --dependency=afterok:"$S" benchmark/slurm/report.slurm)
+  echo "  features $F -> score $S ($N tasks: $RANKINGS) -> report $R"
+fi
+echo "watch with: squeue -u $USER    logs in backend/logs/    then locally: bash backend/scripts/fetch_map.sh $SLUG"

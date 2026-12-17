@@ -21,6 +21,8 @@ export function embeddingMethodLabel(method: string): string {
       return 'Morgan fingerprints + UMAP';
     case 'chembert':
       return 'ChemBERTa + UMAP';
+    case 'molformer':
+      return 'MoLFormer embeddings + UMAP';
     default:
       return `${method} + UMAP`;
   }

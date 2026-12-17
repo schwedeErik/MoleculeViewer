@@ -37,8 +37,6 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-import psycopg
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.services.deepscatter_tiles import (  # noqa: E402
@@ -98,6 +96,8 @@ def export_from_db(
 
     fieldnames = list(EXPORT_COLUMNS) if include_smiles else ["x", "y", "id", "rank"]
     out_csv.parent.mkdir(parents=True, exist_ok=True)
+
+    import psycopg  # only the database export needs it; the cluster builds from arrays
 
     with psycopg.connect(_psycopg_url(database_url)) as conn:
         with conn.cursor() as cur, out_csv.open("w", newline="", encoding="utf-8") as f:

@@ -40,7 +40,7 @@ class Bundle:
     smiles: np.ndarray  # (n,) object
     maccs: np.ndarray  # (n, 167) float32 0/1 — what the rankings use
     xy: np.ndarray  # (n, 2) float32 map coordinates
-    live_rank: np.ndarray  # (n,) rank currently deployed
+    live_rank: np.ndarray | None  # (n,) rank currently deployed; None for datasets built on the cluster
     ecfp: np.ndarray  # (n, 2048) uint8 0/1 — held-out fingerprint
     ecfp_count: np.ndarray  # (n,) on-bits per molecule
     ecfp_words: np.ndarray  # (n, 32) uint64, packed ECFP4 for fast Tanimoto (rankings may use it)
@@ -210,8 +210,22 @@ def prepare_input(slug: str) -> Path:
     return path
 
 
-def load(slug: str, *, refresh: bool = False) -> Bundle:
-    """Load the dataset input (see prepare_input) plus the benchmark's cached features."""
+def _coordinates(slug: str, inp) -> np.ndarray:
+    """Map coordinates: exported from the database, or the UMAP of a dataset built on the cluster."""
+    if "xy" in inp.files:
+        return inp["xy"]
+    path = cache_dir() / f"{slug}_umap.npy"
+    if not path.is_file():
+        raise FileNotFoundError(f"{path} missing; run: python -m benchmark --dataset {slug} --stage umap")
+    return np.load(path)
+
+
+def load(slug: str, *, refresh: bool = False, coordinates: bool = True) -> Bundle:
+    """Load the dataset input (see prepare_input) plus the benchmark's cached features.
+
+    ``coordinates=False`` skips the map coordinates (``xy`` is then None), so the features job of a
+    cluster-built dataset can run before its UMAP exists.
+    """
     if not input_path(slug).is_file():
         prepare_input(slug)
     inp = np.load(input_path(slug), allow_pickle=True)
@@ -247,8 +261,8 @@ def load(slug: str, *, refresh: bool = False) -> Bundle:
         ids=ids,
         smiles=smiles,
         maccs=inp["maccs"].astype(np.float32),
-        xy=inp["xy"],
-        live_rank=inp["live_rank"],
+        xy=_coordinates(slug, inp) if coordinates else None,
+        live_rank=inp["live_rank"] if "live_rank" in inp.files else None,
         ecfp=ecfp,
         ecfp_count=ecfp.sum(axis=1, dtype=np.int32),
         ecfp_words=np.ascontiguousarray(fps_packed).view(np.uint64),
@@ -273,7 +287,7 @@ def subset(bundle: Bundle, n: int, seed: int = 0) -> Bundle:
         smiles=bundle.smiles[idx],
         maccs=bundle.maccs[idx],
         xy=bundle.xy[idx],
-        live_rank=bundle.live_rank[idx],
+        live_rank=None if bundle.live_rank is None else bundle.live_rank[idx],
         ecfp=bundle.ecfp[idx],
         ecfp_count=bundle.ecfp_count[idx],
         ecfp_words=bundle.ecfp_words[idx],

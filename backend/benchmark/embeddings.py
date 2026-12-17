@@ -45,8 +45,11 @@ def _device():
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
-def compute(smiles: np.ndarray, *, batch: int = BATCH, progress_every: int = 50) -> np.ndarray:
-    """Embed every SMILES. Batches are grouped by length, so padding stays small."""
+def compute(smiles: np.ndarray, *, batch: int = BATCH, progress_every: int = 50, out: np.ndarray | None = None) -> np.ndarray:
+    """Embed every SMILES. Batches are grouped by length, so padding stays small.
+
+    ``out`` may be a memory-mapped array, so 10M × 768 floats never have to fit in RAM.
+    """
     import torch
     from transformers import AutoModel, AutoTokenizer
 
@@ -58,7 +61,8 @@ def compute(smiles: np.ndarray, *, batch: int = BATCH, progress_every: int = 50)
     if device.type == "cuda":
         model = model.half()
 
-    out = np.empty((len(smiles), DIM), dtype=np.float32)
+    if out is None:
+        out = np.empty((len(smiles), DIM), dtype=np.float32)
     order = np.argsort([len(s) if s else 0 for s in smiles], kind="stable")
     t0 = time.time()
     with torch.no_grad():
@@ -81,15 +85,18 @@ def load(slug: str, smiles: np.ndarray | None = None, *, refresh: bool = False) 
     if os.path.isfile(path) and not refresh:
         arr = np.load(path, mmap_mode="r")
         if smiles is None or len(arr) == len(smiles):
-            return np.asarray(arr)
+            return arr  # memory-mapped: callers read what they need
         raise RuntimeError(f"{path} has {len(arr)} rows, dataset has {len(smiles)}; rerun --stage embed --refresh")
     if smiles is None:
         raise FileNotFoundError(f"{path} missing; run: python -m benchmark --dataset {slug} --stage embed")
     t0 = time.time()
     print(f"  embedding {len(smiles):,} molecules with {MODEL} on {_device()}…", flush=True)
-    arr = compute(smiles)
     tmp = f"{path}.{os.getpid()}.tmp.npy"
-    np.save(tmp, arr)
+    arr = np.lib.format.open_memmap(tmp, mode="w+", dtype=np.float32, shape=(len(smiles), DIM))
+    compute(smiles, out=arr)
+    arr.flush()
+    del arr
     os.replace(tmp, path)
+    arr = np.load(path, mmap_mode="r")
     print(f"  embedded in {time.time() - t0:.0f}s -> {path}", flush=True)
     return arr

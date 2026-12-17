@@ -67,8 +67,8 @@ def datasets() -> list[dict]:
 def deepscatter_tile(slug: str, order: str, file_path: str):
     """Serve a file from a quadfeather / Deepscatter tile tree."""
     validate_slug(slug)
-    if order not in {"ranked", "shuffled"}:
-        raise HTTPException(status_code=400, detail="order must be ranked or shuffled")
+    if order not in {"ranked", "shuffled"} | deepscatter_tiles.SIDECAR_STORES:
+        raise HTTPException(status_code=400, detail="order must be ranked or shuffled (or a sidecar store)")
     path = deepscatter_tiles.resolve_tile_file(slug, order, file_path)
     if path is None:
         raise HTTPException(
