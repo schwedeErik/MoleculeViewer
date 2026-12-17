@@ -11,7 +11,7 @@ There are two entry points:
 
 ```
 download (CPU) ─┬─> embed (GPU) ─┬─> rank (GPU, herding) ─┬─> export (CPU: CSV, tiles, stores)
-                │                └─> umap (CPU) ──────────┤
+                │                └─> umap (GPU, cuML) ────┤
                 └─> features (CPU) ───────────────────────┴─> score array (CPU) -> report
 ```
 
@@ -25,7 +25,8 @@ echo /path/to/scratch/chemmaps-data > ~/.chemmaps_data   # env.sh exports it as 
 Locally, `fetch_map.sh` then needs the same folder: `CLUSTER_DATA=/path/to/scratch/chemmaps-data`.
 
 On the cluster, from the `chemmaps` checkout (after `git pull`; the first time after these jobs were
-added, also `conda env update -n chemmaps-bench -f backend/benchmark/slurm/environment.yml`):
+added, also `conda env update -n chemmaps-bench -f backend/benchmark/slurm/environment.yml`, and once
+`conda env create -f backend/benchmark/slurm/environment-umap.yml` for GPU UMAP):
 
 ```bash
 bash backend/benchmark/slurm/submit_map.sh zinc      # edmanft/zinc250k            -> zinc250k_mf
@@ -41,7 +42,7 @@ the preset, and `custom` builds any other set (`REPO_ID=… SLUG=… NAME=… �
 | download | downloads the SMILES, canonicalises them with RDKit, drops unparseable ones and duplicates (the log reports both), computes MACCS keys |
 | embed | MoLFormer-XL, one 768-d vector per molecule, written straight to disk |
 | rank | whole-dataset kernel herding: rank 1 = most representative. Herds n/2 picks, the rest follows randomly; PubChem herds 1M (`HERD_PICKS`), in half precision on the V100 |
-| umap | L2-normalised embeddings → PCA 64 → UMAP (15 neighbours, min_dist 0.1); umap-learn on CPU, cuML if installed |
+| umap | L2-normalised embeddings → PCA 64 → UMAP (15 neighbours, min_dist 0.1) with cuML on a V100, in the separate RAPIDS env `chemmaps-umap` (`environment-umap.yml`); `UMAP_GPU=none` runs umap-learn on CPU instead |
 | export | `data/maps/<slug>/csv/<slug>.csv` (smiles, rank, lng, lat, embedding) and `data/maps/<slug>/app/`: compact tiles (`ranked/`, `shuffled/`), SMILES store, embedding store (float16 by rank), `dataset.json` |
 | features, score, report | the benchmark on the same data, without `live` (it only exists for database exports); ChEMBL and PubChem also without the Tanimoto rankings |
 

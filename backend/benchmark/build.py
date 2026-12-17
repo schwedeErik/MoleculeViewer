@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import shutil
 import tempfile
 import time
@@ -154,7 +155,9 @@ def project(slug: str, *, pca: int = UMAP_PCA, sample: int = 500_000, seed: int 
 
         backend = "cuML (GPU)"
         reducer = UMAP(n_components=2, metric="euclidean", **UMAP_KW)
-    except Exception:  # noqa: BLE001 - cuML missing or no usable GPU
+    except ImportError:
+        if os.environ.get("REQUIRE_GPU_UMAP") == "1":
+            raise SystemExit("cuML is not importable in this environment, but the job asked for GPU UMAP")
         from umap import UMAP
 
         backend = "umap-learn (CPU)"
@@ -304,3 +307,17 @@ def export(slug: str, *, name: str | None = None, csv_embedding: bool = True) ->
     size = sum(p.stat().st_size for p in app.rglob("*") if p.is_file())
     print(f"  app files: {app} ({size / 1e9:.2f} GB) in {time.time() - t0:.0f}s", flush=True)
     return out
+
+
+if __name__ == "__main__":
+    # Light entry point for the UMAP job: needs only NumPy, scikit-learn and cuML (or umap-learn),
+    # so it runs in the separate RAPIDS environment (environment-umap.yml) without torch or RDKit.
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="python -m benchmark.build")
+    ap.add_argument("stage", choices=["umap"])
+    ap.add_argument("--dataset", required=True)
+    a = ap.parse_args()
+    t = time.time()
+    project(a.dataset)
+    print(f"done in {time.time() - t:.0f}s", flush=True)
