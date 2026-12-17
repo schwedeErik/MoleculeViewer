@@ -11,12 +11,28 @@ From `webAPP/backend/`, with the database running:
 .venv/bin/python -m benchmark --dataset chembl13m --stage prepare
 ```
 
-## 2. Copy code and input to the cluster
+## 2. Code and input on the cluster
 
-From `webAPP/` (replace `user@cluster` and the target folder):
+**Code** comes from the `cluster` branch, which holds only what the benchmark needs
+(`backend/benchmark/`, the three ranking modules in `backend/app/services/`, `.gitignore`).
+Locally, after committing, refresh and push it:
 
 ```bash
-rsync -avR backend/app/__init__.py backend/app/services/smiles_ranking.py backend/app/services/tanimoto_ranking.py backend/app/services/embedding_ranking.py backend/benchmark data/benchmark/cache/chembl13m_input.npz user@cluster:chemmaps/
+bash backend/benchmark/slurm/update_cluster_branch.sh   # from HEAD; pass a ref to use another
+git push origin cluster
+```
+
+On the cluster, the first time and then on every update:
+
+```bash
+git clone -b cluster --single-branch git@github.com:schwedeErik/MoleculeViewer.git chemmaps
+cd chemmaps && git pull
+```
+
+**Data** is not in git; copy it from `webAPP/` (replace `user@cluster`):
+
+```bash
+rsync -avR data/benchmark/cache/chembl13m_input.npz user@cluster:chemmaps/
 ```
 
 If the MoLFormer embeddings already exist locally (`data/benchmark/cache/<dataset>_molformer.npy`),
@@ -126,11 +142,12 @@ Watch with `squeue -u $USER`; logs go to `backend/logs/`.
 ### Example: add the embedding rankings to ZINC 250k
 
 The fingerprint rankings are already scored and the embeddings were computed locally, so upload
-the input, the cached features and the embeddings, and run only the GPU orders and two scoring
-tasks:
+the input, the cached features and the embeddings (code: `git pull` on the `cluster` branch), and
+run only the GPU orders and two scoring tasks. Do not upload the cached `*_order_embed_*.npy`: the
+local ones predate the herding precision fix, so the cluster must compute them anew.
 
 ```bash
-rsync -avR backend/app/__init__.py backend/app/services/smiles_ranking.py backend/app/services/tanimoto_ranking.py backend/app/services/embedding_ranking.py backend/benchmark data/benchmark/cache/zinc250k_input.npz data/benchmark/cache/zinc250k_features.npz data/benchmark/cache/zinc250k_atompair.npz data/benchmark/cache/zinc250k_molformer.npy data/benchmark/zinc250k/parts user@cluster:chemmaps/
+rsync -avR data/benchmark/cache/zinc250k_input.npz data/benchmark/cache/zinc250k_features.npz data/benchmark/cache/zinc250k_atompair.npz data/benchmark/cache/zinc250k_molformer.npy data/benchmark/zinc250k/parts user@cluster:chemmaps/
 # on the cluster, from chemmaps/:
 DATASET=zinc250k RANKINGS="embed_herding embed_typicality" EMBED=0 FEATURES=0 GPU_PARTITION=<gpu-partition> PARTITION=<cpu-partition> bash backend/benchmark/slurm/submit.sh
 ```
