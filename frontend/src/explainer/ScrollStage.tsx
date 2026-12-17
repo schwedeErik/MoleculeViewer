@@ -98,7 +98,7 @@ function storyAt(p: number) {
  * convention (grey carbon, red oxygen, blue nitrogen, white hydrogen), tuned so
  * each reads against the page: carbon darker than hydrogen on both themes.
  */
-const MODEL_COLORS: Record<Theme, string[]> = {
+export const MODEL_COLORS: Record<Theme, string[]> = {
   dark: ['#8e98a6', '#ff6a5c', '#5aa7f0', '#f4f6f8'],
   light: ['#4a5562', '#e0432f', '#2f7fc9', '#e9edf1'],
 };

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <!--
+    Not part of the site: the source of public/og-image.png, the preview image
+    shown when a chemmaps.de link is pasted somewhere. scripts/og-image.sh
+    screenshots this page at 1200x630 with headless Chrome. The vite build only
+    takes index.html, so this page is never deployed.
+  -->
+  <head>
+    <meta charset="UTF-8" />
+    <title>ChemMaps preview image</title>
+    <style>
+      html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; }
+    </style>
+  </head>
+  <body>
+    <script type="module" src="/src/explainer/ogImage.ts"></script>
+  </body>
+</html>
