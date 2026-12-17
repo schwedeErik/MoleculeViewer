@@ -27,11 +27,11 @@ case "$PRESET" in
     : "${REPO_ID:=edmanft/zinc250k}" "${SPLITS:=train}" "${SLUG:=zinc250k_mf}" "${NAME:=ZINC 250k (MoLFormer)}"
     : "${RANKINGS:=$ALL_BUT_LIVE}" ;;
   chembl)
-    # Randomised SMILES: several rows per molecule; download canonicalises and keeps one each.
+    # One randomised (non-canonical) SMILES per molecule; download canonicalises them. ~2.33M molecules.
     : "${REPO_ID:=fabikru/chembl-2025-randomized-smiles-cleaned-explicit-hs}" "${SPLITS:=train test}"
     : "${SLUG:=chembl_mf}" "${NAME:=ChEMBL (MoLFormer)}" "${RANKINGS:=$CORE}"
     : "${DOWNLOAD_CPUS:=16}" "${DOWNLOAD_MEM:=32G}" "${UMAP_MEM:=64G}" "${EXPORT_MEM:=48G}"
-    : "${SCORE_CPUS:=16}" "${SCORE_MEM:=64G}" "${SCORE_TIME:=24:00:00}" ;;
+    : "${FEATURES_TIME:=06:00:00}" "${SCORE_CPUS:=16}" "${SCORE_MEM:=64G}" "${SCORE_TIME:=24:00:00}" ;;
   pubchem)
     : "${REPO_ID:=sagawa/pubchem-10m-canonicalized}" "${SPLITS:=train validation}"
     : "${SLUG:=pubchem10m_mf}" "${NAME:=PubChem 10M (MoLFormer)}"
