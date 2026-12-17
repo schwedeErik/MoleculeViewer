@@ -53,7 +53,7 @@ The environment includes PyTorch 2.6 built for CUDA 12.4 (supports the V100). It
 NVIDIA driver of version 525 or newer on the GPU nodes; check on a GPU node with:
 
 ```bash
-srun --gres=gpu:a100:1 --time=00:05:00 nvidia-smi
+srun --gres=gpu:v100:1 --time=00:05:00 nvidia-smi
 ```
 
 ### MoLFormer weights
@@ -78,8 +78,10 @@ include `v100` (14 nodes, 2–16 each), `a100` (2 × 2), `a30` (22 × 2), `a40`,
 
 | Job | GPU | Why |
 |---|---|---|
-| `bench-rank` | `a100` | herding is one matrix–vector product per step, so it is bound by memory bandwidth (A100 ≈ 1.6–2 TB/s, V100 and A30 ≈ 0.9 TB/s), and the float32 matrix of a 9M-molecule dataset (28 GB) only fits a card with 40 GB or more |
-| `bench-embed`, `bench-ae` | `a30` | inference and a small MLP need neither; with 44 A30s these start sooner than on the four A100s |
+| all GPU jobs | `v100` | the V100s usually start at once, while the four A100s queue; herding chembl13m (1.4M molecules, 4 GB in float32) takes about an hour on a V100, maybe half on an A100, so a wait of more than that cancels the gain |
+
+For a dataset whose float32 embedding matrix exceeds a 16 GB V100 (9M molecules: 28 GB), herding falls
+back to half precision; to keep float32 there, use `RANK_GPU=a100` (40 GB+) and accept the queue.
 
 The H100 node (`gpu027`, 4 × H100) would herd faster still, but it belongs to the `bio-csb` group
 and is open to others only through the `gpuidle` / `idle` partitions, where a job can presumably be
@@ -97,8 +99,7 @@ To list the GPU types again:
 scontrol show nodes | grep Gres | grep -v null | sort | uniq -c
 ```
 
-If the A100 queue is long, override per run: `RANK_GPU=v100`, `EMBED_GPU=v100`,
-or `any` for whatever GPU is free. The GPU jobs load `nvidia/latest`, as the site asks.
+Override per run with `RANK_GPU=<type>` / `EMBED_GPU=<type>`, or `any` for whatever GPU is free. The GPU jobs load `nvidia/latest`, as the site asks.
 
 ## 4. Submit
 
