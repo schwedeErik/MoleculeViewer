@@ -36,7 +36,7 @@ The environment includes PyTorch 2.6 built for CUDA 12.4 (supports the V100). It
 NVIDIA driver of version 525 or newer on the GPU nodes; check on a GPU node with:
 
 ```bash
-srun --gres=gpu:1 --partition=<gpu-partition> nvidia-smi
+srun --gres=gpu:a100:1 --partition=gpu nvidia-smi
 ```
 
 ### MoLFormer weights
@@ -50,6 +50,27 @@ python -c "from benchmark.embeddings import MODEL, REVISION; from transformers i
 ```
 
 `trust_remote_code=True` runs the model's own code from that pinned revision.
+
+### Which GPU (RPTU Elwetritsch)
+
+Elwetritsch groups its GPUs in the partition `gpu` (10-day limit) and selects the card type through
+Gres. Its batch GPUs are V100 (16 nodes, 2–4 each), A100 (2 nodes × 2) and A30 (22 nodes × 2);
+the DGX and B200 systems sit in their own partitions (`dgx`, `b200idle`). The jobs ask for:
+
+| Job | GPU | Why |
+|---|---|---|
+| `bench-rank` | `a100` | herding is one matrix–vector product per step, so it is bound by memory bandwidth (A100 ≈ 1.6–2 TB/s, V100 and A30 ≈ 0.9 TB/s), and the float32 matrix of a 9M-molecule dataset (28 GB) only fits a card with 40 GB or more |
+| `bench-embed`, `bench-ae` | `a30` | inference and a small MLP need neither; with 44 A30s these start sooner than on the four A100s |
+
+The site documents only the `v100` type name; `a100` and `a30` follow the same pattern but check
+them once on the login node:
+
+```bash
+scontrol show nodes | grep Gres | grep -v null | sort | uniq -c
+```
+
+If the names differ, or the A100 queue is long, override per run: `RANK_GPU=v100`, `EMBED_GPU=v100`,
+or `any` for whatever GPU is free. The GPU jobs load `nvidia/latest`, as the site asks.
 
 ## 4. Submit
 
@@ -88,7 +109,7 @@ and `AE=1` to add the autoencoder job. It is off by default because its sanity c
 (finished parts are skipped) and then the report:
 
 ```bash
-cd backend && sbatch --export=ALL,DATASET=chembl13m --gres=gpu:1 benchmark/slurm/ae.slurm
+cd backend && sbatch --export=ALL,DATASET=chembl13m --gres=gpu:a30:1 benchmark/slurm/ae.slurm
 ```
 Watch with `squeue -u $USER`; logs go to `backend/logs/`.
 

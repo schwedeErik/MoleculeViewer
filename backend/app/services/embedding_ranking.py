@@ -105,13 +105,13 @@ def herding_order(
 
 
 def _fits_float32(embeddings: np.ndarray, dev) -> bool:
-    """Whether a float32 copy of the matrix leaves room on the GPU for one product."""
+    """Whether a float32 copy of the matrix leaves room on the GPU for one product (score vector, mask)."""
     if dev.type != "cuda":
         return True
     import torch
 
     free, _ = torch.cuda.mem_get_info(dev)
-    return embeddings.shape[0] * embeddings.shape[1] * 4 < 0.6 * free
+    return embeddings.shape[0] * embeddings.shape[1] * 4 < 0.85 * free
 
 
 def _mean_rows(X, chunk: int = 1 << 18):
@@ -124,9 +124,23 @@ def _mean_rows(X, chunk: int = 1 << 18):
     return acc / len(X)
 
 
-def typicality_order(embeddings: np.ndarray, *, device: str | None = None) -> np.ndarray:
-    """Most typical first (mu · x only). The ablation that shows what herding's push-away term adds."""
+def typicality_order(embeddings: np.ndarray, *, device: str | None = None, chunk: int = 1 << 18) -> np.ndarray:
+    """Most typical first (mu · x only). The ablation that shows what herding's push-away term adds.
+
+    A single product, so it runs in float32 chunk by chunk and needs no room on the GPU.
+    """
     dev = _torch_device(device)
-    X = _prepare(embeddings, dev, half=False)  # one product only: float32 keeps the ranking free of rounding ties
-    g = (X @ X.mean(dim=0)).cpu().numpy()
+    mu = None
+    parts = []
+    for pass_ in (0, 1):
+        acc = 0
+        for a in range(0, len(embeddings), chunk):
+            X = _prepare(embeddings[a : a + chunk], dev, half=False)
+            if pass_ == 0:
+                acc = acc + X.sum(dim=0)
+            else:
+                parts.append((X @ mu).cpu().numpy())
+        if pass_ == 0:
+            mu = acc / len(embeddings)
+    g = np.concatenate(parts)
     return np.argsort(-g, kind="stable").astype(np.int64)
