@@ -33,12 +33,14 @@ case "$PRESET" in
     : "${REPO_ID:=fabikru/chembl-2025-randomized-smiles-cleaned-explicit-hs}" "${SPLITS:=train test}"
     : "${SLUG:=chembl_mf}" "${NAME:=ChEMBL (MoLFormer)}" "${RANKINGS:=$CORE}"
     : "${DOWNLOAD_CPUS:=16}" "${DOWNLOAD_MEM:=32G}" "${EXPORT_MEM:=48G}"
-    : "${FEATURES_TIME:=06:00:00}" "${SCORE_CPUS:=16}" "${SCORE_MEM:=64G}" "${SCORE_TIME:=24:00:00}" ;;
+    : "${FEATURES_TIME:=06:00:00}" "${SCORE_CPUS:=16}" "${SCORE_MEM:=64G}" "${SCORE_TIME:=24:00:00}" "${UMAP_MEM:=48G}" ;;
   pubchem)
     : "${REPO_ID:=sagawa/pubchem-10m-canonicalized}" "${SPLITS:=train validation}"
     : "${SLUG:=pubchem10m_mf}" "${NAME:=PubChem 10M (MoLFormer)}"
     # 1M herded picks (~5-6 h on a V100 in half precision); the rest follows in random order.
     : "${HERD_PICKS:=1000000}"
+    # 10M × 768 float32 (31 GB) does not fit a V100: UMAP sees PCA 128 instead of all 768 dimensions.
+    : "${UMAP_PCA:=128}"; export UMAP_PCA
     : "${RANKINGS:=$CORE}"
     : "${EMBED_TIME:=12:00:00}" "${EMBED_MEM:=96G}" "${RANK_TIME:=24:00:00}" "${RANK_MEM:=96G}"
     : "${DOWNLOAD_CPUS:=32}" "${DOWNLOAD_MEM:=64G}" "${UMAP_MEM:=96G}" "${UMAP_TIME:=12:00:00}" "${EXPORT_CPUS:=32}" "${EXPORT_MEM:=192G}" "${EXPORT_TIME:=24:00:00}"
