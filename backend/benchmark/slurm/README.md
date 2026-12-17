@@ -34,8 +34,10 @@ the preset, and `custom` builds any other set (`REPO_ID=… SLUG=… NAME=… �
 | rank | whole-dataset kernel herding: rank 1 = most representative. Herds n/2 picks, the rest follows randomly; PubChem herds 1M (`HERD_PICKS`), in half precision on the V100 |
 | umap | L2-normalised embeddings → PCA 64 → UMAP (15 neighbours, min_dist 0.1); umap-learn on CPU, cuML if installed |
 | export | `data/maps/<slug>/csv/<slug>.csv` (smiles, rank, lng, lat, embedding) and `data/maps/<slug>/app/`: compact tiles (`ranked/`, `shuffled/`), SMILES store, embedding store (float16 by rank), `dataset.json` |
-| features, score, report | the benchmark on the same data; every ranking except `live`, which only exists for database exports. PubChem leaves out the Tanimoto rankings, whose cell searches would take days at 10M |
+| features, score, report | the benchmark on the same data, without `live` (it only exists for database exports); ChEMBL and PubChem also without the Tanimoto rankings |
 
+Scoring runs at most 4 tasks at once (`ARRAY_LIMIT`), to leave the shared cluster to others; the
+ChEMBL and PubChem presets skip the Tanimoto rankings for the same reason (`RANKINGS` overrides).
 `BENCH=0` builds the map only; `NO_CSV_EMBEDDING=1` writes the CSV without embeddings (PubChem's
 CSV with them is roughly 80 GB — check your quota with `quota -s` first).
 
