@@ -30,8 +30,8 @@ case "$PRESET" in
     # Randomised SMILES: several rows per molecule; download canonicalises and keeps one each.
     : "${REPO_ID:=fabikru/chembl-2025-randomized-smiles-cleaned-explicit-hs}" "${SPLITS:=train test}"
     : "${SLUG:=chembl_mf}" "${NAME:=ChEMBL (MoLFormer)}" "${RANKINGS:=$CORE}"
-    : "${DOWNLOAD_CPUS:=16}" "${DOWNLOAD_MEM:=32G}" "${UMAP_MEM:=64G}" "${EXPORT_MEM:=64G}"
-    : "${SCORE_MEM:=96G}" "${SCORE_TIME:=24:00:00}" ;;
+    : "${DOWNLOAD_CPUS:=16}" "${DOWNLOAD_MEM:=32G}" "${UMAP_MEM:=64G}" "${EXPORT_MEM:=48G}"
+    : "${SCORE_CPUS:=16}" "${SCORE_MEM:=64G}" "${SCORE_TIME:=24:00:00}" ;;
   pubchem)
     : "${REPO_ID:=sagawa/pubchem-10m-canonicalized}" "${SPLITS:=train validation}"
     : "${SLUG:=pubchem10m_mf}" "${NAME:=PubChem 10M (MoLFormer)}"
@@ -39,8 +39,8 @@ case "$PRESET" in
     : "${HERD_PICKS:=1000000}"
     : "${RANKINGS:=$CORE}"
     : "${EMBED_TIME:=12:00:00}" "${EMBED_MEM:=96G}" "${RANK_TIME:=24:00:00}" "${RANK_MEM:=96G}"
-    : "${DOWNLOAD_CPUS:=32}" "${DOWNLOAD_MEM:=64G}" "${UMAP_CPUS:=32}" "${UMAP_MEM:=256G}" "${UMAP_TIME:=48:00:00}" "${EXPORT_MEM:=192G}" "${EXPORT_TIME:=24:00:00}"
-    : "${FEATURES_MEM:=192G}" "${FEATURES_TIME:=08:00:00}" "${SCORE_MEM:=192G}" "${SCORE_TIME:=48:00:00}" ;;
+    : "${DOWNLOAD_CPUS:=32}" "${DOWNLOAD_MEM:=64G}" "${UMAP_CPUS:=32}" "${UMAP_MEM:=256G}" "${UMAP_TIME:=48:00:00}" "${EXPORT_CPUS:=32}" "${EXPORT_MEM:=192G}" "${EXPORT_TIME:=24:00:00}"
+    : "${FEATURES_MEM:=192G}" "${FEATURES_TIME:=08:00:00}" "${SCORE_CPUS:=32}" "${SCORE_MEM:=192G}" "${SCORE_TIME:=48:00:00}" ;;
   custom) : "${REPO_ID:?set REPO_ID}" "${SLUG:?set SLUG}" "${NAME:=$SLUG}" "${RANKINGS:=$ALL_BUT_LIVE}" ;;
   *) echo "unknown preset $PRESET (zinc|chembl|pubchem|custom)" >&2; exit 1 ;;
 esac
@@ -56,6 +56,8 @@ BASE=(--parsable --export="$EXPORTS")
 gres() { [ "$1" = "any" ] && echo "--gres=gpu:1" || echo "--gres=gpu:$1:1"; }
 # res <PREFIX>: --mem/--time/--cpus-per-task overrides from <PREFIX>_MEM / _TIME / _CPUS, if set.
 # The job files ask for what ZINC needs (small requests start sooner); larger sets raise them here.
+# Elwetritsch routes jobs with <= 8 cores to the Haswell nodes (64 GB), which refuse 64 GB and up:
+# a job needing that much memory has to ask for 16+ cores, which routes it to the EPYC nodes.
 res() { local m="${1}_MEM" t="${1}_TIME" c="${1}_CPUS"; [ -n "${!m:-}" ] && echo "--mem=${!m}"; [ -n "${!t:-}" ] && echo "--time=${!t}"; [ -n "${!c:-}" ] && echo "--cpus-per-task=${!c}"; true; }
 SUBMITTED=()
 # If any submission fails, cancel the jobs already queued, so no half chain is left behind.
