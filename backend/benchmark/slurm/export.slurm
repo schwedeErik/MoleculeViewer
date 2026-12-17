@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=map-export
 #SBATCH --cpus-per-task=8
-#SBATCH --mem=96G
+#SBATCH --mem=32G
 #SBATCH --time=12:00:00
 #SBATCH --output=logs/%x-%j.log
 # Writes data/maps/$DATASET/: the CSV (smiles, rank, lng, lat, embedding) and app/ (compact
