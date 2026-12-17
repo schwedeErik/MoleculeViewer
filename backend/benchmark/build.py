@@ -39,9 +39,10 @@ import numpy as np
 
 from . import data
 
-# Dimensions UMAP sees (0 = all 768). 64 kept only 74% of the variance on ChEMBL; 128 costs little
-# with cuML (10M × 128 float32 = 5 GB on the GPU). UMAP_PCA overrides.
-UMAP_PCA = int(os.environ.get("UMAP_PCA", "128"))
+# Dimensions UMAP sees: 0 = all 768 (the default; cuML holds n × 768 float32 on the GPU, 7 GB for
+# ChEMBL). PCA 64 kept only 74% of ChEMBL's variance. PubChem (31 GB at 768) does not fit a V100 and
+# uses 128 (set in submit_map.sh). UMAP_PCA overrides.
+UMAP_PCA = int(os.environ.get("UMAP_PCA", "0"))
 UMAP_KW = {"n_neighbors": 15, "min_dist": 0.1}  # the thesis settings
 TILE_SIZE = 50_000
 SMILES_CHUNK = 2048
