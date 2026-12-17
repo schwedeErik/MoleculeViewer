@@ -21,6 +21,8 @@
     "tanimoto_diversity",
     "tanimoto_coverage",
     "tanimoto_herding",
+    "embed_herding",
+    "embed_typicality",
     "stratified",
     "shuffled"
   ],

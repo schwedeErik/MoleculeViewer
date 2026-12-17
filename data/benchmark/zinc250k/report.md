@@ -1,6 +1,6 @@
 # Ranking benchmark: zinc250k
 
-249,455 molecules, 129,959 scaffolds. Rankings: Live ranking, Fixed ranking, Tanimoto diversity, Tanimoto coverage, Tanimoto herding, Stratified random, Shuffled.
+249,455 molecules, 129,959 scaffolds. Rankings: Live ranking, Fixed ranking, Tanimoto diversity, Tanimoto coverage, Tanimoto herding, Embedding herding, Embedding typicality, Stratified random, Shuffled.
 
 Scores are **gap closed** against the mean of 8 shuffled orders: 0 = no better than random,
 1 = ideal value, negative = worse than random. MACCS rankings see only MACCS bits; Tanimoto
@@ -14,6 +14,8 @@ grid inside 161 random viewports.
 
 | ranking | ap_mean_dist | ap_p95_dist | cov_mean_dist | cov_p95_dist | covered_04 | density_fidelity | model_r2 | property_shift | redundancy | scaffold_share | screen_coverage | view_scaffold_share |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Embedding herding | +0.01 | +0.00 | +0.01 | +0.00 | +0.00 | -0.01 | +0.01 | +0.24 | +0.02 | +0.02 | +0.01 | -0.01 |
+| Embedding typicality | -0.07 | -0.14 | -0.07 | -0.07 | -0.66 | -1.55 | -0.23 | -38.28 | -0.35 | +0.16 | -0.41 | +0.06 |
 | Fixed ranking | -0.06 | -0.03 | -0.06 | -0.03 | -0.23 | -1.83 | -0.53 | -14.09 | +0.05 | -0.07 | +0.13 | +0.01 |
 | Live ranking | -0.01 | -0.01 | -0.01 | -0.02 | -0.17 | -0.36 | -0.02 | -6.55 | -0.18 | -0.56 | -0.50 | -0.68 |
 | Stratified random | -0.00 | +0.00 | +0.00 | +0.00 | -0.00 | +0.04 | +0.00 | +0.16 | +0.01 | +0.05 | +0.02 | +0.01 |
@@ -29,6 +31,8 @@ Mean z-score against the shuffle spread (|z| > 2 is outside random variation):
 
 | ranking | ap_mean_dist | ap_p95_dist | cov_mean_dist | cov_p95_dist | covered_04 | density_fidelity | model_r2 | property_shift | redundancy | scaffold_share | screen_coverage | view_scaffold_share |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Embedding herding | +1.0 | +0.6 | +0.9 | +0.7 | +0.4 | -0.3 | +0.6 | +1.4 | +2.3 | -0.0 | +0.6 | -0.1 |
+| Embedding typicality | -19.1 | -35.9 | -21.5 | -28.3 | -24.9 | -52.9 | -40.4 | -166.5 | -36.8 | +9.6 | -22.1 | +1.2 |
 | Fixed ranking | -22.0 | -7.0 | -25.8 | -13.1 | -19.5 | -70.7 | -33.6 | -66.2 | +5.8 | +7.6 | +10.3 | +7.8 |
 | Live ranking | +2.4 | -2.6 | +3.2 | -3.1 | +0.7 | -12.1 | -5.6 | -28.7 | -26.4 | -27.2 | -33.8 | -40.2 |
 | Stratified random | +0.1 | +0.1 | +0.3 | +0.3 | +0.0 | +1.0 | +0.2 | +0.8 | +0.7 | +0.2 | +1.0 | +0.1 |
@@ -44,6 +48,8 @@ Mean z-score against the shuffle spread (|z| > 2 is outside random variation):
 
 | ranking | ap_mean_dist | ap_p95_dist | cov_mean_dist | cov_p95_dist | covered_04 | model_r2 | property_shift | redundancy | scaffold_share |
 |---|---|---|---|---|---|---|---|---|---|
+| Embedding herding | +0.00 | -0.00 | +0.00 | -0.00 | +0.01 | +0.01 | +0.41 | +0.03 | -0.04 |
+| Embedding typicality | -0.04 | -0.13 | -0.04 | -0.05 | -0.06 | -0.18 | -13.48 | -0.45 | +0.27 |
 | Fixed ranking | -0.06 | -0.05 | -0.07 | -0.03 | -0.10 | -0.79 | -7.85 | +0.04 | -0.20 |
 | Live ranking | +0.02 | +0.01 | +0.02 | +0.01 | +0.09 | +0.04 | -2.14 | -0.17 | -0.46 |
 | Stratified random | +0.00 | +0.00 | +0.00 | +0.00 | -0.00 | -0.01 | +0.22 | +0.01 | +0.06 |
@@ -55,6 +61,8 @@ Mean z-score against the shuffle spread (|z| > 2 is outside random variation):
 
 | ranking | ap_mean_dist | ap_p95_dist | cov_mean_dist | cov_p95_dist | covered_04 | model_r2 | property_shift | redundancy | scaffold_share |
 |---|---|---|---|---|---|---|---|---|---|
+| Embedding herding | +0.00 | -0.00 | +0.00 | +0.00 | -0.02 | -0.00 | +0.13 | +0.02 | -0.01 |
+| Embedding typicality | -0.08 | -0.18 | -0.08 | -0.09 | -0.59 | -0.36 | -36.88 | -0.25 | +0.17 |
 | Fixed ranking | -0.07 | -0.03 | -0.07 | -0.03 | -0.53 | -0.26 | -15.53 | +0.03 | +0.01 |
 | Live ranking | +0.00 | -0.02 | -0.01 | -0.02 | -0.07 | -0.04 | -6.86 | -0.25 | -0.71 |
 | Stratified random | +0.00 | -0.00 | +0.00 | -0.00 | +0.00 | +0.01 | +0.20 | +0.00 | -0.01 |
@@ -66,6 +74,8 @@ Mean z-score against the shuffle spread (|z| > 2 is outside random variation):
 
 | ranking | ap_mean_dist | ap_p95_dist | cov_mean_dist | cov_p95_dist | covered_04 | model_r2 | property_shift | redundancy | scaffold_share |
 |---|---|---|---|---|---|---|---|---|---|
+| Embedding herding | +0.03 | +0.01 | +0.03 | +0.01 | +0.07 | +0.00 | +0.33 | +0.00 | +0.00 |
+| Embedding typicality | -0.13 | -0.18 | -0.11 | -0.12 | -1.65 | -0.23 | -90.53 | -0.13 | +0.11 |
 | Fixed ranking | -0.05 | -0.00 | -0.05 | -0.01 | -0.43 | -0.06 | -28.30 | +0.05 | +0.13 |
 | Live ranking | -0.05 | -0.04 | -0.06 | -0.05 | -0.59 | -0.04 | -15.94 | -0.13 | -0.32 |
 | Stratified random | -0.00 | -0.00 | -0.00 | +0.00 | -0.01 | +0.00 | +0.22 | +0.00 | +0.00 |
@@ -81,6 +91,8 @@ Mean z-score against the shuffle spread (|z| > 2 is outside random variation):
 
 | ranking | 1 | 2 | 4 | 8 | 16 |
 |---|---|---|---|---|---|
+| Embedding herding | -0.02 | +0.02 | +0.01 | +0.01 | -0.00 |
+| Embedding typicality | -0.70 | -0.43 | -0.27 | -0.14 | -0.08 |
 | Fixed ranking | -0.13 | +0.07 | +0.13 | +0.19 | +0.12 |
 | Live ranking | -0.17 | -0.41 | -0.43 | -0.41 | -0.22 |
 | Stratified random | +0.02 | +0.02 | +0.01 | +0.00 | +0.00 |
@@ -92,6 +104,8 @@ Mean z-score against the shuffle spread (|z| > 2 is outside random variation):
 
 | ranking | 1 | 2 | 4 | 8 | 16 |
 |---|---|---|---|---|---|
+| Embedding herding | -0.05 | -0.00 | -0.02 | +0.00 | +0.01 |
+| Embedding typicality | -2.27 | -1.27 | -0.70 | -0.36 | -0.13 |
 | Fixed ranking | -3.74 | -2.02 | -1.08 | -0.60 | -0.27 |
 | Live ranking | -0.05 | -0.30 | -0.21 | -0.09 | +0.02 |
 | Stratified random | +0.11 | +0.04 | +0.02 | +0.00 | +0.00 |
@@ -103,6 +117,8 @@ Mean z-score against the shuffle spread (|z| > 2 is outside random variation):
 
 | ranking | 1 | 2 | 4 | 8 | 16 |
 |---|---|---|---|---|---|
+| Embedding herding | -0.03 | -0.04 | -0.00 | +0.01 | +0.00 |
+| Embedding typicality | +0.29 | +0.12 | +0.01 | -0.06 | +0.02 |
 | Fixed ranking | -0.28 | +0.04 | +0.07 | +0.13 | +0.19 |
 | Live ranking | -0.87 | -0.88 | -0.71 | -0.54 | -0.32 |
 | Stratified random | -0.00 | -0.00 | -0.00 | +0.00 | +0.00 |
@@ -123,6 +139,8 @@ Mean z-score against the shuffle spread (|z| > 2 is outside random variation):
 - `scaffold_share` (higher is better): Scaffolds found / most possible
 - `property_shift` (lower is better): Property distribution shift (W1 / std)
 - `model_r2` (higher is better): R² of a model trained on the top k (logP, TPSA, QED)
+- `ae_mean_err` (lower is better): Autoencoder trained on top k: mean reconstruction error (atom pairs)
+- `ae_p95_err` (lower is better): Autoencoder trained on top k: 95th-percentile reconstruction error
 - `screen_coverage` (higher is better): Occupied screen cells reached / most possible
 - `density_fidelity` (higher is better): Spearman of shown vs full density per cell
 - `view_scaffold_share` (higher is better): Scaffolds in view found / most possible
