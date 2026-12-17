@@ -43,7 +43,7 @@ the preset, and `custom` builds any other set (`REPO_ID=… SLUG=… NAME=… �
 | embed | MoLFormer-XL, one 768-d vector per molecule, written straight to disk |
 | rank | whole-dataset kernel herding: rank 1 = most representative. Herds n/2 picks, the rest follows randomly; PubChem herds 1M (`HERD_PICKS`), in half precision on the V100 |
 | umap | L2-normalised embeddings → UMAP on all 768 dimensions; data too large for the GPU (PubChem 31 GB, ChEMBL 7 GB on a 16 GB card) runs cuML batched: the data stays in host memory and the neighbour graph is built in as few clusters as the GPU memory allows (`UMAP_PCA=<k>` reduces first) → (15 neighbours, min_dist 0.1) with cuML on a V100, in the separate RAPIDS env `chemmaps-umap` (`environment-umap.yml`); `UMAP_GPU=none` runs umap-learn on CPU instead |
-| export | `data/maps/<slug>/csv/<slug>.csv` (smiles, rank, lng, lat, embedding) and `data/maps/<slug>/app/`: compact tiles (`ranked/`, `shuffled/`), SMILES store, embedding store (float16 by rank), `dataset.json` |
+| export | `data/maps/<slug>/csv/<slug>.csv` (smiles, rank, lng, lat, embedding) and `data/maps/<slug>/app/`: compact tiles (`ranked/`, `shuffled/`), SMILES store, embedding store (float16 by rank), `dataset.json`; then `app/` packed into one file, `data/maps/<slug>/<slug>-app.tar.zst`, for the download (`python -m benchmark.build pack --dataset <slug>` repacks it) |
 | features, score, report | the benchmark on the same data, without `live` (it only exists for database exports); ChEMBL and PubChem also without the Tanimoto rankings |
 
 Scoring runs at most 4 tasks at once (`ARRAY_LIMIT`), to leave the shared cluster to others; the
@@ -51,7 +51,8 @@ ChEMBL and PubChem presets skip the Tanimoto rankings for the same reason (`RANK
 `BENCH=0` builds the map only; `NO_CSV_EMBEDDING=1` writes the CSV without embeddings (PubChem's
 CSV with them is roughly 80 GB — check your quota with `quota -s` first).
 
-**Locally**, fetch and import (one password prompt; downloads only `app/` and the report):
+**Locally**, fetch and import (one password prompt; downloads the packed `app/` as a single file,
+unpacks it, and fetches the report; `ARCHIVE=0` fetches `app/` file by file instead):
 
 ```bash
 bash backend/scripts/fetch_map.sh zinc250k_mf chembl_mf pubchem10m_mf
