@@ -5,6 +5,7 @@ import { DatasetUpload } from './DatasetUpload';
 import { DeepscatterView } from './DeepscatterView';
 import { LegalFooter } from './LegalFooter';
 import { ScatterplotView } from './ScatterplotView';
+import { SmilesStructure } from './SmilesStructure';
 import { useAppStore } from './store';
 import { embeddingMethodLabel, type DatasetInfo } from './types';
 import { ThemeToggle, Wordmark } from './ui';
@@ -165,12 +166,22 @@ function AppScreens({ onOpenExplainer }: { onOpenExplainer: () => void }) {
           fingerprints projected to 2D with UMAP). Representative molecules load first, so
           the overview stays readable from millions of points down to single structures.
         </p>
-        <p className="start-lede">
-          <button type="button" className="link-button" onClick={onOpenExplainer}>
-            How this works
-          </button>{' '}
-          explains the project in plain language, with the ranking demo.
-        </p>
+        <button type="button" className="start-tour" onClick={onOpenExplainer}>
+          <span className="start-tour-molecule" aria-hidden>
+            <SmilesStructure smiles="CC(=O)OC1=CC=CC=C1C(=O)O" width={84} height={84} alt="" />
+          </span>
+          <span className="start-tour-text">
+            <span className="start-tour-eyebrow">Scroll-through tour</span>
+            <span className="start-tour-title">How this works</span>
+            <span className="start-tour-body">
+              Follow aspirin from a 3D molecule to its embedding, through chemical space, onto the
+              map of nine million.
+            </span>
+          </span>
+          <span className="start-tour-arrow" aria-hidden>
+            →
+          </span>
+        </button>
         <ul className="start-meta">
           <li>
             <strong>Hover</strong> a point to see its structure

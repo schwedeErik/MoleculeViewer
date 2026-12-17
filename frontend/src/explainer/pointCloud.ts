@@ -5,6 +5,8 @@
  * "the best 2,000" is simply the first 2,000 of the array.
  */
 
+import type { Molecule } from './molecule';
+
 export type Sample = {
   /** The real first `count` molecules by rank — what the map draws first. */
   ranked: Int16Array;
@@ -14,7 +16,47 @@ export type Sample = {
   scale: number;
   moleculesTotal: number;
   examples: string[];
+  /** The molecule the opening is drawn with; null if it failed to load. */
+  molecule: Molecule | null;
+  /** Some of the cloud's molecules placed in a 3D embedding space; null if it failed to load. */
+  space: Space | null;
 };
+
+/**
+ * A 3D view of embedding space (backend/scripts/build_explainer_space.py):
+ * `index` names cloud points (indices into `random`), `xyz` is where each sits
+ * in 3D, and `aspirin` is the opening molecule's own place there.
+ */
+export type Space = {
+  index: Uint16Array;
+  xyz: Float32Array;
+  /** The same molecules in a 2D UMAP of the same embeddings, started from the 3D layout. */
+  flat: Float32Array;
+  aspirin: [number, number, number];
+  aspirinFlat: [number, number];
+  model: string;
+};
+
+type SpaceMeta = { count: number; scale: number; aspirin: [number, number, number]; aspirin_flat: [number, number]; model: string };
+
+async function loadSpace(base: string, dataset: string): Promise<Space | null> {
+  try {
+    const [meta, buf] = await Promise.all([
+      fetch(`${base}explainer/${dataset}-space.json`).then((r) => (r.ok ? (r.json() as Promise<SpaceMeta>) : Promise.reject())),
+      fetch(`${base}explainer/${dataset}-space.bin`).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject())),
+    ]);
+    const index = new Uint16Array(buf, 0, meta.count);
+    const raw = new Int16Array(buf, meta.count * 2, meta.count * 3);
+    const xyz = new Float32Array(meta.count * 3);
+    for (let i = 0; i < xyz.length; i += 1) xyz[i] = raw[i] / meta.scale;
+    const raw2 = new Int16Array(buf, meta.count * 8, meta.count * 2);
+    const flat = new Float32Array(meta.count * 2);
+    for (let i = 0; i < flat.length; i += 1) flat[i] = raw2[i] / meta.scale;
+    return { index, xyz, flat, aspirin: meta.aspirin, aspirinFlat: meta.aspirin_flat, model: meta.model };
+  } catch {
+    return null;
+  }
+}
 
 type Meta = {
   points: number;
@@ -43,9 +85,13 @@ export function viridis(t: number): string {
 }
 
 export async function loadSample(base: string, dataset: string): Promise<Sample> {
-  const [meta, buf] = await Promise.all([
+  const [meta, buf, molecule, space] = await Promise.all([
     fetch(`${base}explainer/${dataset}-sample.json`).then((r) => r.json() as Promise<Meta>),
     fetch(`${base}explainer/${dataset}-sample.bin`).then((r) => r.arrayBuffer()),
+    fetch(`${base}explainer/molecule.json`)
+      .then((r) => (r.ok ? (r.json() as Promise<Molecule>) : null))
+      .catch(() => null),
+    loadSpace(base, dataset),
   ]);
   const all = new Int16Array(buf);
   const count = Math.min(meta.points, all.length / 4); // two arrays of `count` points
@@ -56,6 +102,8 @@ export async function loadSample(base: string, dataset: string): Promise<Sample>
     scale: meta.scale,
     moleculesTotal: meta.molecules_total,
     examples: meta.examples,
+    molecule,
+    space,
   };
 }
 

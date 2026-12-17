@@ -121,6 +121,27 @@ def example_smiles(slug: str, count: int) -> list[str]:
     return out[::step][:count]
 
 
+def select(xy: np.ndarray, rank: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """The sample's frame and its two picks, as indices into the tiles: the top `n` by rank and a seeded random `n`.
+
+    Shared with build_explainer_space.py, which needs the same random pick (the
+    page's point cloud) to know which molecule each point is.
+    """
+    # One shared frame for both arrays, from the full dataset, with the outlier
+    # tail left out so the map is not squashed into a dot. Outliers are dropped,
+    # not clamped: clamping piles them up along the frame as a visible border.
+    lo = np.percentile(xy, 0.2, axis=0)
+    hi = np.percentile(xy, 99.8, axis=0)
+    inside = np.all((xy >= lo) & (xy <= hi), axis=1)
+    candidates = np.flatnonzero(inside)
+
+    by_rank = candidates[np.argsort(rank[candidates], kind="stable")]
+    ranked = by_rank[:n]  # the real top n inside the frame: what the map draws first
+    n = min(n, len(candidates))
+    random_pick = np.sort(np.random.default_rng(0).choice(candidates, size=n, replace=False))
+    return lo, hi, ranked, random_pick
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dataset", default="pubchem9m")
@@ -133,17 +154,11 @@ def main() -> None:
     n_total = len(xy)
     n = min(args.sample, n_total)
 
-    by_rank = np.argsort(rank, kind="stable")
-    ranked = by_rank[:n]  # the real top n: what the map actually draws first
-    random_pick = np.sort(np.random.default_rng(0).choice(n_total, size=n, replace=False))
-
-    # One shared frame for both arrays, from the full dataset, with the outlier
-    # tail clipped so the map is not squashed into a dot.
-    lo = np.percentile(xy, 0.2, axis=0)
-    hi = np.percentile(xy, 99.8, axis=0)
+    lo, hi, ranked, random_pick = select(xy, rank, n)
+    n = len(random_pick)
 
     def quantize(idx: np.ndarray) -> np.ndarray:
-        norm = np.clip((xy[idx] - lo) / (hi - lo), 0, 1)
+        norm = (xy[idx] - lo) / (hi - lo)
         return np.rint(norm * 32000).astype(np.int16)
 
     out = repo_root() / "frontend" / "public" / "explainer"

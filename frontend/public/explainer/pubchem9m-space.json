@@ -1,0 +1,32 @@
+{
+  "dataset": "pubchem9m",
+  "count": 12000,
+  "scale": 25000,
+  "aspirin": [
+    -0.1338,
+    0.61983,
+    -0.15953
+  ],
+  "aspirin_flat": [
+    -0.43521,
+    -0.43045
+  ],
+  "model": "ibm-research/MoLFormer-XL-both-10pct",
+  "umap": {
+    "n_components": 3,
+    "n_neighbors": 30,
+    "min_dist": 0.1,
+    "metric": "cosine",
+    "random_state": 0,
+    "compatibility_layout": true
+  },
+  "umap_flat": {
+    "n_components": 2,
+    "n_neighbors": 30,
+    "min_dist": 0.1,
+    "metric": "cosine",
+    "random_state": 0,
+    "compatibility_layout": true,
+    "init": "the 3D layout's two main axes"
+  }
+}

@@ -1,26 +1,56 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { MAP_COLORS, RANK_SCALE, useTheme, type Theme } from '../theme';
+import { GlStage, MOLECULE_YAW0, SPACE_YAW0, SPACE_YAW_FLAT, prepare, type Frame, type Layout, type Prepared } from './glStage';
 import { draw, type Sample } from './pointCloud';
 
 /**
  * The opening of the explainer: one canvas stays on screen while the page
- * scrolls past it, and the scroll position drives what the map does. Four
+ * scrolls past it, and the scroll position drives what the points do. Eight
  * beats, each with its own caption:
  *
- *   0  nine million points arrive
- *   1  dive into one neighbourhood
- *   2  pull back out, then draw everything at once until it turns to mush
- *   3  settle on the readable map the ranking produces
+ *   0  one molecule (aspirin), a 3D model built out of the points
+ *   1  the points become its MoLFormer embedding: 768 numbers, drawn as bars
+ *   2  the bars collapse to aspirin's point in a 3D embedding space (UMAP of
+ *      real MoLFormer embeddings), and 12,000 other compounds grow around it
+ *   3  the space flattens into a 2D UMAP of the same embeddings
+ *   4  the points move to their places on the app's own map (today built
+ *      from fingerprints), and the rest of the map fills in
+ *   5  dive into one neighbourhood
+ *   6  pull back out while the points swell until the map turns to mush
+ *   7  the mush clears and only the best-ranked molecules stay
  *
- * With reduced motion the stage renders the finished map and shows all four
- * captions as plain text instead.
+ * Performance: scrolling never re-renders React and never touches layout.
+ * A scroll event only reads scrollTop and asks for one animation frame; that
+ * frame eases towards the new position, sets a few WebGL uniforms and writes
+ * opacity/transform on the captions and labels. Everything else (stage
+ * offset, canvas size, framing, label positions) is measured on resize.
+ *
+ * With reduced motion, or without WebGL2, the stage shows the finished map as
+ * a still image and the captions as plain text.
  */
 
 export type Beat = { title: string; body: string };
 
 const BEATS: Beat[] = [
   {
+    title: 'One molecule',
+    body: 'Aspirin: one of the millions of compounds catalogued in PubChem. To put it on a map, a computer first has to describe it in numbers.',
+  },
+  {
+    title: 'Read by a chemistry model',
+    body: 'MoLFormer, a language model trained on over a hundred million molecules, reads aspirin\u2019s structure and returns an embedding: 768 numbers that together describe it. Molecules built alike get similar numbers.',
+  },
+  {
+    title: 'A space of molecules',
+    body: 'Those 768 numbers are a point in a space with 768 dimensions, where molecules built alike sit close together. Nobody can picture that many, but UMAP can squeeze them into three while keeping neighbours together. Here is aspirin among 12,000 other PubChem compounds, each embedded the same way.',
+  },
+  {
+    title: 'Flattened into a map',
+    body: 'Squeezed into two numbers instead of three, the space lies flat: a map of the same embeddings, where every molecule keeps its neighbours. Aspirin\u2019s two numbers are its place on it.',
+  },
+  {
     title: 'Nine million molecules',
-    body: 'Every point is one real compound from PubChem, placed so that molecules built the same way end up in the same part of the map.',
+    body: 'Do the same for every compound in PubChem and you get the map this app shows. For now that map places molecules by a simpler structural fingerprint rather than MoLFormer, so the points move once more to their places on it, and the other nine million fill in around them.',
   },
   {
     title: 'Each speck is a real compound',
@@ -36,10 +66,141 @@ const BEATS: Beat[] = [
   },
 ];
 
-const PHASES = BEATS.length;
+/** Where each beat starts on the 0..1 scroll timeline; the last entry closes the last beat. */
+const STOPS = [0, 0.09, 0.19, 0.35, 0.45, 0.56, 0.69, 0.84, 1];
+/** Screens of scrolling the stage spans (beats + the final hold). */
+const SCREENS = 10;
+/** Zoom at the bottom of the dive. */
+const DIVE = 3.4;
+/** Share of the ranked sample left at the end (~4,000 of 50,000). */
+const KEEP_END = 0.08;
 
-function easeInOut(t: number): number {
-  return t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+const smooth = (t: number) => t * t * (3 - 2 * t);
+const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
+const local = (p: number, beat: number) => clamp01((p - STOPS[beat]) / (STOPS[beat + 1] - STOPS[beat]));
+
+/** The opening story's five steps (see Frame). */
+function storyAt(p: number) {
+  const l2 = local(p, 2);
+  return {
+    toChart: clamp01((p - 0.055) / 0.075), // done shortly after the second caption arrives
+    toPoint: clamp01((l2 - 0.02) / 0.2),
+    toSpace: clamp01((l2 - 0.22) / 0.5),
+    toFlat: clamp01((local(p, 3) - 0.08) / 0.62),
+    toMap: clamp01((local(p, 4) - 0.06) / 0.7),
+  };
+}
+
+/**
+ * Atom colours of the opening ball-and-stick model, in the usual molecule-model
+ * convention (grey carbon, red oxygen, blue nitrogen, white hydrogen), tuned so
+ * each reads against the page: carbon darker than hydrogen on both themes.
+ */
+const MODEL_COLORS: Record<Theme, string[]> = {
+  dark: ['#8e98a6', '#ff6a5c', '#5aa7f0', '#f4f6f8'],
+  light: ['#4a5562', '#e0432f', '#2f7fc9', '#e9edf1'],
+};
+
+/** Embedding chart colours: negative values blue, positive orange. */
+const VECTOR_COLORS: Record<Theme, [string, string]> = {
+  dark: ['#5aa7f0', '#f2a65a'],
+  light: ['#2f7fc9', '#d9662b'],
+};
+
+/**
+ * While the model (until MODEL_END) or the embedding space (SPACE_START to
+ * SPACE_END) is on screen it sways gently, so frames keep coming; elsewhere
+ * frames are drawn only when the scroll position changes.
+ */
+const MODEL_END = 0.15;
+const SPACE_START = STOPS[2] + 0.04;
+const SPACE_END = STOPS[3] + 0.03;
+
+/**
+ * The whole animation as a pure function of scroll progress, plus `sway`: the
+ * model's slow back-and-forth turn while it is on screen. A sway rather than a
+ * full spin keeps it near the pose the morph to the chart was paired for.
+ */
+function frameAt(p: number, prep: Prepared, sway: number, spaceSway: number): Frame {
+  const { bounds: b, focus } = prep;
+  const home = { cx: (b.x0 + b.x1) / 2, cy: (b.y0 + b.y1) / 2 };
+  const f: Frame = {
+    cx: home.cx,
+    cy: home.cy,
+    zoom: 1,
+    toChart: 1,
+    toPoint: 1,
+    toSpace: 1,
+    toFlat: 1,
+    toMap: 1,
+    yaw: MOLECULE_YAW0,
+    spaceYaw: SPACE_YAW0,
+    boxAlpha: 0,
+    cloudSize: 1.5,
+    cloudAlpha: 0.85,
+    sparse: 0.5,
+    rankedSize: 2.4,
+    rankedAlpha: 0,
+    keep: 1,
+  };
+
+  if (p < STOPS[5]) {
+    // The opening story; the camera holds still on the whole map.
+    Object.assign(f, storyAt(p));
+    // Scrolling turns the model a little further as it comes apart.
+    f.yaw = MOLECULE_YAW0 + sway + clamp01(p / STOPS[1]) * 1.0;
+    // The space turns with the scroll, so it reads as 3D even when held
+    // still, and settles into the pose the flat layout was aligned to.
+    const flatStart = STOPS[3] + 0.08 * (STOPS[4] - STOPS[3]);
+    f.spaceYaw =
+      SPACE_YAW0 + spaceSway * (1 - f.toFlat) + clamp01((p - STOPS[2]) / (flatStart - STOPS[2])) * (SPACE_YAW_FLAT - SPACE_YAW0);
+    f.boxAlpha = smooth(clamp01(f.toSpace / 0.4)) * (1 - smooth(clamp01(f.toFlat / 0.5)));
+    return f;
+  }
+  if (p < STOPS[6]) {
+    const t = easeInOut(local(p, 5));
+    f.zoom = DIVE ** t; // exponential, so the dive feels even all the way down
+    f.cx = lerp(home.cx, focus.cx, t);
+    f.cy = lerp(home.cy, focus.cy, t);
+    f.cloudSize = lerp(1.5, 2.6, t);
+    return f;
+  }
+  if (p < STOPS[7]) {
+    const l = local(p, 6);
+    const out = easeInOut(clamp01(l / 0.7));
+    f.zoom = DIVE ** (1 - out);
+    f.cx = lerp(focus.cx, home.cx, out);
+    f.cy = lerp(focus.cy, home.cy, out);
+    // Points keep swelling after the camera is back, until they bury each other.
+    const swell = smooth(l);
+    f.cloudSize = lerp(2.6, 9, swell);
+    f.cloudAlpha = lerp(0.85, 1, l);
+    f.sparse = lerp(0.5, -0.8, swell); // the outskirts drop away, the core fuses into one shape
+    return f;
+  }
+  // Settle: the mush dissolves into the ranked sample, which then thins out by rank.
+  const l = local(p, 7);
+  // The mush condenses: cloud points shrink back to specks as they fade,
+  // while the ranked molecules come up underneath.
+  const swap = smooth(clamp01(l / 0.32));
+  f.cloudSize = lerp(9, 1.2, swap);
+  f.sparse = lerp(-0.8, 0.5, swap);
+  f.cloudAlpha = 1 - smooth(clamp01((l - 0.08) / 0.3));
+  f.rankedAlpha = smooth(clamp01((l - 0.06) / 0.26)) * 0.95;
+  const thin = easeInOut(clamp01((l - 0.2) / 0.7));
+  f.keep = KEEP_END ** thin; // exponential: thousands disappear as evenly as tens of thousands
+  f.rankedSize = lerp(1.8, 2.6, thin);
+  return f;
+}
+
+/** Opacity of caption `i` at progress `p`: in at its beat's start, out at its end. */
+function captionAt(p: number, i: number): number {
+  const w = 0.045;
+  const fadeIn = i === 0 ? 1 : smooth(clamp01((p - STOPS[i]) / w));
+  const fadeOut = i === BEATS.length - 1 ? 1 : 1 - smooth(clamp01((p - (STOPS[i + 1] - w)) / w));
+  return fadeIn * fadeOut;
 }
 
 /** The nearest ancestor that actually scrolls; the app scrolls inside a panel, not the window. */
@@ -52,143 +213,304 @@ function scrollParent(el: HTMLElement): HTMLElement | null {
 }
 
 /**
- * Scroll progress through the stage (0 at its top, 1 when its last pixel leaves)
- * and the height of one screenful, which the sticky panel is sized to.
+ * Frame the map in the free part of the stage: right of the captions when
+ * wide, above them when narrow. `captionTop` is where the tallest caption
+ * starts (measured on resize), so on a short phone the picture shrinks to
+ * fit above the text instead of running under it.
  */
-function useScrollProgress(ref: React.RefObject<HTMLDivElement | null>): [number, number] {
-  const [state, setState] = useState<[number, number]>([0, 0]);
+function layoutFor(w: number, h: number, prep: Prepared, captionTop: number): Layout {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const bw = prep.bounds.x1 - prep.bounds.x0;
+  const bh = prep.bounds.y1 - prep.bounds.y0;
+  const top = 64; // under the sticky page bar
+  const wide = w >= 860;
+  const box = wide
+    ? { x0: w * 0.36, x1: w - 32, y0: top, y1: h - 32 }
+    : { x0: 16, x1: w - 16, y0: top, y1: Math.max(h * 0.34, Math.min(h * 0.6, captionTop - 12)) };
+  const base = Math.min((box.x1 - box.x0) / bw, (box.y1 - box.y0) / bh) * 0.94;
+  return { w, h, dpr, anchorX: (box.x0 + box.x1) / 2, anchorY: (box.y0 + box.y1) / 2, base };
+}
+
+function usePalette() {
+  const theme = useTheme();
+  return useMemo(
+    () => ({
+      stops: RANK_SCALE[theme].stops,
+      background: getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || MAP_COLORS[theme].background,
+      glow: theme === 'dark',
+      elements: MODEL_COLORS[theme],
+      vector: VECTOR_COLORS[theme],
+      accent: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#35b779',
+      line: getComputedStyle(document.documentElement).getPropertyValue('--ink-2').trim() || '#8a94a0',
+    }),
+    [theme]
+  );
+}
+
+type StageProps = { sample: Sample | null; reducedMotion: boolean; onOpenMap: () => void };
+
+export function ScrollStage({ sample, reducedMotion, onOpenMap }: StageProps) {
+  const [glFailed, setGlFailed] = useState(false);
+  if (reducedMotion || glFailed) return <StillStage sample={sample} onOpenMap={onOpenMap} />;
+  return <AnimatedStage sample={sample} onFail={() => setGlFailed(true)} onOpenMap={onOpenMap} />;
+}
+
+function AnimatedStage({ sample, onFail, onOpenMap }: { sample: Sample | null; onFail: () => void; onOpenMap: () => void }) {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const stickyRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const captionRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const barRef = useRef<HTMLSpanElement | null>(null);
+  const hintRef = useRef<HTMLDivElement | null>(null);
+  const chartLabelRef = useRef<HTMLDivElement | null>(null);
+  const captionsRef = useRef<HTMLDivElement | null>(null);
+  const dotLabelRef = useRef<HTMLDivElement | null>(null);
+  const palette = usePalette();
+  const prep = useMemo(() => (sample ? prepare(sample) : null), [sample]);
+
+  // Everything the frame loop needs, kept outside React so scrolling never re-renders.
+  const live = useRef({
+    stage: null as GlStage | null,
+    prep: null as Prepared | null,
+    target: 0,
+    shown: -1,
+    raf: 0,
+    last: 0,
+    time: 0,
+    spaceTime: 0,
+    layout: null as Layout | null,
+    toScreen: (x: number, y: number) => [x, y],
+    caption: [] as number[],
+    hint: -1,
+    labels: [-1, -1],
+    schedule: () => {},
+    measure: () => {},
+  });
+  const failRef = useRef(onFail);
+  failRef.current = onFail;
+
+  // Frame loop and scroll/resize wiring: set up once.
   useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const scroller = scrollParent(el);
-    const target: HTMLElement | Window = scroller ?? window;
-    let raf = 0;
-    const measure = () => {
-      raf = 0;
-      const view = scroller ? scroller.clientHeight : window.innerHeight;
-      const top = scroller
-        ? el.getBoundingClientRect().top - scroller.getBoundingClientRect().top
-        : el.getBoundingClientRect().top;
-      const travel = el.offsetHeight - view;
-      setState([travel <= 0 ? 0 : Math.min(1, Math.max(0, -top / travel)), view]);
+    const wrap = wrapRef.current;
+    const sticky = stickyRef.current;
+    const canvas = canvasRef.current;
+    if (!wrap || !sticky || !canvas) return;
+    const L = live.current;
+
+    const stage = GlStage.create(canvas);
+    if (!stage) {
+      failRef.current();
+      return;
+    }
+    L.stage = stage;
+
+    const scroller = scrollParent(wrap);
+    let stageTop = 0;
+    let travel = 1;
+
+    const readScroll = () => {
+      const y = scroller ? scroller.scrollTop : window.scrollY;
+      L.target = clamp01((y - stageTop) / travel);
     };
+
+    const tick = (now: number) => {
+      L.raf = 0;
+      const dt = L.last ? Math.min(64, now - L.last) : 16;
+      L.last = now;
+      // Ease towards the scroll position: wheel steps become a glide, and a
+      // fling settles instead of snapping.
+      const k = 1 - Math.exp(-dt / 70);
+      let p = L.shown < 0 ? L.target : L.shown + (L.target - L.shown) * k;
+      if (Math.abs(L.target - p) < 0.0004) p = L.target;
+      L.shown = p;
+
+      // While the model or the space is on screen it sways slowly, so the loop
+      // keeps running; elsewhere frames are drawn only when the scroll moves.
+      const modelOnScreen = p < MODEL_END;
+      const spaceOnScreen = p > SPACE_START && p < SPACE_END;
+      if (modelOnScreen) L.time += dt;
+      if (spaceOnScreen) L.spaceTime += dt;
+      const sway = Math.sin(L.time / 2600) * 0.55;
+      const spaceSway = Math.sin(L.spaceTime / 3400) * 0.35;
+      const frame = L.prep ? frameAt(p, L.prep, sway, spaceSway) : null;
+      if (frame && !stage.lost) stage.render(frame);
+      captionRefs.current.forEach((el, i) => {
+        if (!el) return;
+        const o = captionAt(p, i);
+        if (Math.abs(o - (L.caption[i] ?? -1)) < 0.002) return;
+        L.caption[i] = o;
+        el.style.opacity = o.toFixed(3);
+        el.style.transform = `translate3d(0, ${((1 - o) * (p > STOPS[i + 1] - 0.05 ? -18 : 18)).toFixed(1)}px, 0)`;
+        el.style.visibility = o < 0.01 ? 'hidden' : 'visible';
+      });
+      if (barRef.current) barRef.current.style.transform = `scaleX(${p.toFixed(4)})`;
+      // Labels for the opening story: the chart while it stands, then aspirin's
+      // spot from the moment it collapses there until the camera moves.
+      const st = storyAt(p);
+      const labels = [
+        smooth(clamp01((st.toChart - 0.75) / 0.25)) * (1 - smooth(clamp01(st.toPoint / 0.2))),
+        smooth(clamp01((st.toPoint - 0.65) / 0.35)) * (1 - smooth(clamp01((p - (STOPS[5] - 0.03)) / 0.03))),
+      ];
+      // Aspirin's spot moves while the space turns and flattens: follow it.
+      // (One transform write; the layout was measured on resize.)
+      if (frame && L.layout && L.prep && labels[1] > 0.01 && dotLabelRef.current) {
+        const at = stage.aspirinAt(frame, L.prep.dot);
+        const [dx, dy] = L.toScreen(at.x, at.y);
+        dotLabelRef.current.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
+      }
+      [chartLabelRef.current, dotLabelRef.current].forEach((el, i) => {
+        if (!el || Math.abs(labels[i] - L.labels[i]) < 0.002) return;
+        L.labels[i] = labels[i];
+        el.style.opacity = labels[i].toFixed(3);
+        el.style.visibility = labels[i] < 0.01 ? 'hidden' : 'visible';
+      });
+      const hint = clamp01(1 - p * 14);
+      if (hintRef.current && hint !== L.hint) {
+        L.hint = hint;
+        hintRef.current.style.opacity = hint.toFixed(3);
+      }
+
+      if (p !== L.target || modelOnScreen || spaceOnScreen) L.raf = requestAnimationFrame(tick);
+      else L.last = 0;
+    };
+
+    const schedule = () => {
+      if (!L.raf) L.raf = requestAnimationFrame(tick);
+    };
+    L.schedule = () => {
+      L.shown = -1; // jump straight to the current position, no easing
+      L.caption = [];
+      L.hint = -1;
+      L.labels = [-1, -1];
+      schedule();
+    };
+
     const onScroll = () => {
-      if (!raf) raf = requestAnimationFrame(measure);
+      readScroll();
+      schedule();
     };
-    measure();
+
+    // Layout is read here, on resize, and never during scrolling.
+    const measure = () => {
+      const view = scroller ? scroller.clientHeight : window.innerHeight;
+      wrap.style.setProperty('--ex-view', `${view}px`);
+      const scrollY = scroller ? scroller.scrollTop : window.scrollY;
+      const wrapRect = wrap.getBoundingClientRect();
+      const origin = scroller ? scroller.getBoundingClientRect().top : 0;
+      stageTop = wrapRect.top - origin + scrollY;
+      travel = Math.max(1, view * (SCREENS - 1));
+      const { width, height } = sticky.getBoundingClientRect();
+      // The captions overlap in one grid cell at the bottom, so the block's
+      // height is the tallest caption's (plus its bottom padding).
+      const captionTop = height - (captionsRef.current?.offsetHeight ?? height * 0.4);
+      wrap.style.setProperty('--ex-caption-top', `${captionTop}px`);
+      if (L.prep && width > 0 && height > 0) {
+        const layout = layoutFor(width, height, L.prep, captionTop);
+        stage.resize(layout);
+        // The camera holds still on the whole map through the opening story, so
+        // the labels' screen positions only change on resize.
+        const { bounds: b, chart } = L.prep;
+        const hx = (b.x0 + b.x1) / 2, hy = (b.y0 + b.y1) / 2;
+        L.layout = layout;
+        L.toScreen = (x: number, y: number) => [
+          layout.anchorX + (x - hx) * layout.base,
+          layout.anchorY - (y - hy) * layout.base,
+        ];
+        const [cx, cy] = L.toScreen(chart.x0, chart.y1);
+        if (chartLabelRef.current) chartLabelRef.current.style.transform = `translate3d(${cx.toFixed(1)}px, ${(cy - 30).toFixed(1)}px, 0)`;
+      }
+      readScroll();
+      L.schedule();
+    };
+    L.measure = measure;
+
+    const target: HTMLElement | Window = scroller ?? window;
     target.addEventListener('scroll', onScroll, { passive: true });
-    window.addEventListener('resize', onScroll);
-    const obs = new ResizeObserver(onScroll);
-    obs.observe(el);
+    const obs = new ResizeObserver(measure);
+    obs.observe(sticky);
+    if (scroller) obs.observe(scroller);
+
+    const onLost = (e: Event) => e.preventDefault();
+    const onRestored = () => failRef.current(); // rare; the still image is a fine fallback
+    canvas.addEventListener('webglcontextlost', onLost);
+    canvas.addEventListener('webglcontextrestored', onRestored);
+
+    measure();
     return () => {
       target.removeEventListener('scroll', onScroll);
-      window.removeEventListener('resize', onScroll);
       obs.disconnect();
-      if (raf) cancelAnimationFrame(raf);
+      canvas.removeEventListener('webglcontextlost', onLost);
+      canvas.removeEventListener('webglcontextrestored', onRestored);
+      if (L.raf) cancelAnimationFrame(L.raf);
+      L.raf = 0;
+      L.stage = null;
     };
-  }, [ref]);
-  return state;
-}
+  }, []);
 
-type StageProps = {
-  sample: Sample | null;
-  ramp: [number, number];
-  reducedMotion: boolean;
-};
-
-/** Where the camera dives in beat 1 — a dense neighbourhood, picked from the data. */
-function focusPoint(sample: Sample): { cx: number; cy: number } {
-  const cells = 24;
-  const counts = new Uint32Array(cells * cells);
-  const s = sample.scale;
-  for (let i = 0; i < sample.count; i += 1) {
-    const cx = Math.min(cells - 1, Math.floor((sample.random[i * 2] / s) * cells));
-    const cy = Math.min(cells - 1, Math.floor((sample.random[i * 2 + 1] / s) * cells));
-    counts[cy * cells + cx] += 1;
-  }
-  let best = 0;
-  for (let i = 1; i < counts.length; i += 1) if (counts[i] > counts[best]) best = i;
-  return { cx: ((best % cells) + 0.5) / cells, cy: (Math.floor(best / cells) + 0.5) / cells };
-}
-
-export function ScrollStage({ sample, ramp, reducedMotion }: StageProps) {
-  const wrapRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [progress, viewport] = useScrollProgress(wrapRef);
-  const p = reducedMotion ? 1 : progress;
-
+  // Data arrives after the stage exists: upload once, then frame it.
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || !sample) return;
+    const L = live.current;
+    if (!prep || !L.stage) return;
+    L.prep = prep;
+    L.stage.setData(prep);
+    L.measure();
+  }, [prep]);
 
-    const focus = focusPoint(sample);
-    const beat = Math.min(PHASES - 1, Math.floor(p * PHASES));
-    const t = easeInOut(Math.min(1, (p * PHASES) % 1 || (p >= 1 ? 1 : 0)));
-
-    let budget = sample.count;
-    let size = 1.3;
-    let view = { cx: 0.5, cy: 0.5, zoom: 1 };
-
-    if (reducedMotion) {
-      budget = Math.round(sample.count * 0.12);
-      size = 1.6;
-    } else if (beat === 0) {
-      budget = Math.round(sample.count * (0.05 + 0.95 * t)); // the cloud arrives, never from nothing
-    } else if (beat === 1) {
-      const zoom = 1 + t * 5; // dive into one neighbourhood
-      view = { cx: 0.5 + (focus.cx - 0.5) * t, cy: 0.5 + (focus.cy - 0.5) * t, zoom };
-      size = 1.3 + t * 2.2;
-    } else if (beat === 2) {
-      const zoom = 6 - t * 5; // pull back out, and let the points swell into a blob
-      view = { cx: 0.5 + (focus.cx - 0.5) * (1 - t), cy: 0.5 + (focus.cy - 0.5) * (1 - t), zoom };
-      size = 3.5 - t * 2.2 + t * 7.5; // points swell until they bury each other
-    } else {
-      // Settle: the point size comes back down and only the best-ranked stay.
-      size = 8.8 - t * 7.2;
-      budget = Math.round(sample.count * (1 - t * 0.88));
-    }
-
-    draw(canvas, sample, { budget, order: beat === 3 ? 'ranked' : 'random', size, ramp, view });
-  }, [sample, p, ramp, reducedMotion]);
-
-  if (reducedMotion) {
-    return (
-      <div className="ex-stage-static" ref={wrapRef}>
-        <canvas ref={canvasRef} className="ex-canvas" aria-hidden />
-        <div className="ex-stage-static-text">
-          {BEATS.map((b) => (
-            <section key={b.title}>
-              <h2>{b.title}</h2>
-              <p>{b.body}</p>
-            </section>
-          ))}
-        </div>
-      </div>
-    );
-  }
-
-  const active = Math.min(PHASES - 1, Math.floor(p * PHASES));
+  // Theme switch: new colours, same geometry.
+  useEffect(() => {
+    const L = live.current;
+    if (!L.stage) return;
+    L.stage.setPalette(palette);
+    L.schedule();
+  }, [palette]);
 
   return (
-    <div
-      className="ex-stage"
-      ref={wrapRef}
-      style={viewport ? { height: viewport * (PHASES + 0.4) } : undefined}
-    >
-      <div className="ex-stage-sticky" style={viewport ? { height: viewport } : undefined}>
+    <div className="ex-stage" ref={wrapRef} style={{ '--ex-screens': SCREENS } as React.CSSProperties}>
+      <div className="ex-stage-sticky" ref={stickyRef}>
         <canvas ref={canvasRef} className="ex-canvas ex-stage-canvas" aria-hidden />
-        <div className="ex-stage-captions">
+        <div className="ex-stage-captions" ref={captionsRef}>
           {BEATS.map((b, i) => (
-            <div key={b.title} className="ex-beat" data-active={i === active} aria-hidden={i !== active}>
-              <h2>{b.title}</h2>
-              <p>{b.body}</p>
+            <div
+              key={b.title}
+              className="ex-beat"
+              ref={(el) => {
+                captionRefs.current[i] = el;
+              }}
+              style={i === 0 ? undefined : { opacity: 0, visibility: 'hidden' }}
+            >
+              {/* Screen readers get the captions from the copy below, in order. */}
+              <div aria-hidden>
+                <span className="ex-beat-step ex-num">
+                  {String(i + 1).padStart(2, '0')} / {String(BEATS.length).padStart(2, '0')}
+                </span>
+                <h2>{b.title}</h2>
+                <p>{b.body}</p>
+              </div>
+              {/* The way out, with the last caption: hidden (and out of the tab order) until then. */}
+              {i === BEATS.length - 1 && (
+                <button type="button" className="ex-cta ex-cta-hero" onClick={onOpenMap}>
+                  Open the map
+                  <span className="ex-cta-arrow" aria-hidden>
+                    →
+                  </span>
+                </button>
+              )}
             </div>
           ))}
         </div>
+        <div className="ex-stage-label ex-stage-chart-label" ref={chartLabelRef} aria-hidden>
+          MoLFormer embedding<span className="ex-label-long"> of aspirin</span> · <strong>768 numbers</strong>
+        </div>
+        <div className="ex-stage-label ex-stage-dot" ref={dotLabelRef} aria-hidden>
+          <i />
+          <span>Aspirin</span>
+        </div>
         <div className="ex-stage-progress" aria-hidden>
-          {BEATS.map((b, i) => (
-            <span key={b.title} data-done={i <= active} />
-          ))}
+          <span ref={barRef} />
+        </div>
+        <div className="ex-stage-hint" ref={hintRef} aria-hidden>
+          <span>Scroll</span>
+          <i />
         </div>
       </div>
       {/* The captions are read by screen readers here, in order, without the animation. */}
@@ -199,6 +521,51 @@ export function ScrollStage({ sample, ramp, reducedMotion }: StageProps) {
             <p>{b.body}</p>
           </section>
         ))}
+        <button type="button" className="ex-cta ex-cta-hero" onClick={onOpenMap}>
+          Open the map
+          <span className="ex-cta-arrow" aria-hidden>
+            →
+          </span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Reduced motion or no WebGL2: the finished map, drawn once, with the captions as text. */
+function StillStage({ sample, onOpenMap }: { sample: Sample | null; onOpenMap: () => void }) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const theme = useTheme();
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !sample) return;
+    // Light theme: rank 1 is dark purple at the start of viridis. Dark: the bright end.
+    const ramp: [number, number] = theme === 'dark' ? [0.85, 0.4] : [0, 0.7];
+    const paint = () =>
+      draw(canvas, sample, { budget: Math.round(sample.count * KEEP_END), order: 'ranked', size: 2, ramp });
+    paint();
+    const obs = new ResizeObserver(paint);
+    obs.observe(canvas);
+    return () => obs.disconnect();
+  }, [sample, theme]);
+
+  return (
+    <div className="ex-stage-static">
+      <canvas ref={canvasRef} className="ex-canvas" aria-hidden />
+      <div className="ex-stage-static-text">
+        {BEATS.map((b) => (
+          <section key={b.title}>
+            <h2>{b.title}</h2>
+            <p>{b.body}</p>
+          </section>
+        ))}
+        <button type="button" className="ex-cta ex-cta-hero" onClick={onOpenMap}>
+          Open the map
+          <span className="ex-cta-arrow" aria-hidden>
+            →
+          </span>
+        </button>
       </div>
     </div>
   );
