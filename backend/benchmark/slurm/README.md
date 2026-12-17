@@ -19,6 +19,9 @@ From `webAPP/` (replace `user@cluster` and the target folder):
 rsync -avR backend/app/__init__.py backend/app/services/smiles_ranking.py backend/app/services/tanimoto_ranking.py backend/app/services/embedding_ranking.py backend/benchmark data/benchmark/cache/chembl13m_input.npz user@cluster:chemmaps/
 ```
 
+If the MoLFormer embeddings already exist locally (`data/benchmark/cache/<dataset>_molformer.npy`),
+add that file too and submit with `EMBED=0` to skip the embedding job.
+
 ## 3. On the cluster: environment (once)
 
 ```bash
@@ -54,20 +57,33 @@ python -c "from benchmark.embeddings import MODEL, REVISION; from transformers i
 DATASET=chembl13m PARTITION=<cpu-partition> GPU_PARTITION=<gpu-partition> bash backend/benchmark/slurm/submit.sh
 ```
 
-This submits four chained jobs, five with `AE=1`. The features and embedding jobs run in
-parallel; scoring waits for both:
+This submits chained jobs. The features job runs in parallel with the GPU chain
+(embedding, then the embedding orders); scoring waits for both:
+
+```
+features (CPU) ─────────────────────────────┐
+embed (GPU) -> rank (GPU, embedding orders) ─┴─> scoring array (CPU) -> [ae (GPU)] -> report
+```
+
 
 | Job | Resources | What it does |
 |---|---|---|
 | `bench-features` | 32 cores, 64 GB, ≤ 2 h | ECFP4, atom pairs, scaffolds, properties (cached) |
 | `bench-embed` | 1 GPU, 8 cores, 64 GB, ≤ 4 h | MoLFormer-XL embeddings, one 768-d vector per molecule |
+| `bench-rank` (when an `embed_*` ranking is selected) | 1 GPU, 4 cores, 48 GB, ≤ 8 h | whole-dataset kernel herding and typicality on the embeddings; herding 1.4M molecules takes about one to two hours on a V100 |
 | `bench-score` array, one task per (ranking, seed) | 8 cores, 48 GB, ≤ 6 h each | computes the order and scores it |
 | `bench-ae` (only with `AE=1`) | 1 GPU, 8 cores, 48 GB, ≤ 8 h | autoencoder trained on each top k, scored on reconstructing the whole dataset |
 | `bench-report` | 2 cores, 16 GB | merges all parts into the report |
 
+The scoring array runs on CPU nodes, so it never computes an `embed_*` order itself: above
+50,000 molecules it stops with an error if the order is not cached (`ALLOW_CPU_RANK=1`
+overrides that). If `bench-rank` hits its time limit, resubmit it; orders already cached are
+skipped.
+
 Options: `ACCOUNT=<name>`, and `RANKINGS="tanimoto_coverage shuffled"` to
 score only some rankings (the report merges them with parts already present),
-`EMBED=0` to skip the embedding job (needed by the `embed_*` rankings),
+`EMBED=0` to skip the embedding job (the embeddings must then be uploaded), `FEATURES=0` to skip
+the features job (features already cached),
 and `AE=1` to add the autoencoder job. It is off by default because its sanity check showed it is too insensitive to separate real rankings (see `benchmark/autoencoder.py`). If `bench-ae` hits its time limit, resubmit only it
 (finished parts are skipped) and then the report:
 
@@ -75,6 +91,20 @@ and `AE=1` to add the autoencoder job. It is off by default because its sanity c
 cd backend && sbatch --export=ALL,DATASET=chembl13m --gres=gpu:1 benchmark/slurm/ae.slurm
 ```
 Watch with `squeue -u $USER`; logs go to `backend/logs/`.
+
+### Example: add the embedding rankings to ZINC 250k
+
+The fingerprint rankings are already scored and the embeddings were computed locally, so upload
+the input, the cached features and the embeddings, and run only the GPU orders and two scoring
+tasks:
+
+```bash
+rsync -avR backend/app/__init__.py backend/app/services/smiles_ranking.py backend/app/services/tanimoto_ranking.py backend/app/services/embedding_ranking.py backend/benchmark data/benchmark/cache/zinc250k_input.npz data/benchmark/cache/zinc250k_features.npz data/benchmark/cache/zinc250k_atompair.npz data/benchmark/cache/zinc250k_molformer.npy data/benchmark/zinc250k/parts user@cluster:chemmaps/
+# on the cluster, from chemmaps/:
+DATASET=zinc250k RANKINGS="embed_herding embed_typicality" EMBED=0 FEATURES=0 GPU_PARTITION=<gpu-partition> PARTITION=<cpu-partition> bash backend/benchmark/slurm/submit.sh
+```
+
+Uploading `parts/` lets the report merge the new rankings with the existing ones.
 
 ## 5. Fetch the results
 

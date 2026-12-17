@@ -12,6 +12,7 @@ Stages, for running in parallel on a cluster (see ``benchmark/slurm/README.md``)
 
     python -m benchmark --dataset chembl13m --stage features     # fingerprints, scaffolds, properties
     python -m benchmark --dataset chembl13m --stage embed        # MoLFormer embeddings (GPU)
+    python -m benchmark --dataset chembl13m --stage rank         # embedding orders, e.g. herding (GPU)
     python -m benchmark --dataset chembl13m --list-tasks         # one line per (ranking, seed)
     python -m benchmark --dataset chembl13m --stage score --task 3
     python -m benchmark --dataset chembl13m --stage ae           # autoencoder measure (GPU), all tasks
@@ -66,6 +67,22 @@ def score(bundle: data.Bundle, todo: list[tuple[str, int]]) -> None:
         meta = {"n": bundle.n, "n_scaffolds": bundle.n_scaffolds, "n_views": len(views), "k_ladder": ks}
         (parts / "_meta.json").write_text(json.dumps(meta))
         print(f"  {name} seed {seed}: ranked in {t_rank:.1f}s, scored in {time.time() - t - t_rank:.1f}s", flush=True)
+
+
+def rank_gpu(slug: str, names: list[str]) -> None:
+    """Compute and cache the orders of GPU rankings, so the CPU scoring array only loads them."""
+    gpu = [n for n in names if RANKINGS[n].gpu]
+    if not gpu:
+        print("  no GPU rankings selected", flush=True)
+        return
+    inputs = data.load_inputs(slug)
+    for name in gpu:
+        for seed in RANKINGS[name].seeds:
+            t = time.time()
+            order = np.asarray(RANKINGS[name].fn(inputs, seed), dtype=np.int64)
+            if len(order) != inputs.n or not np.array_equal(np.sort(order), np.arange(inputs.n)):
+                raise ValueError(f"ranking {name} did not return a permutation")
+            print(f"  {name} seed {seed}: {time.time() - t:.0f}s", flush=True)
 
 
 def score_ae(bundle: data.Bundle, todo: list[tuple[str, int]]) -> None:
@@ -127,9 +144,10 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dataset", default="zinc250k")
     ap.add_argument("--rankings", nargs="+", default=list(RANKINGS), choices=list(RANKINGS))
-    ap.add_argument("--stage", choices=["prepare", "all", "features", "embed", "score", "ae", "report"], default="all")
+    ap.add_argument("--stage", choices=["prepare", "all", "features", "embed", "rank", "score", "ae", "report"], default="all")
     ap.add_argument("--task", type=int, help="score only this task index (see --list-tasks)")
     ap.add_argument("--list-tasks", action="store_true")
+    ap.add_argument("--list-gpu", action="store_true", help="print the selected rankings that need --stage rank")
     ap.add_argument("--quick", type=int, default=0, help="use a random subset of this many molecules")
     ap.add_argument("--refresh", action="store_true", help="recompute cached features")
     args = ap.parse_args()
@@ -138,6 +156,11 @@ def main() -> None:
     if args.list_tasks:
         for i, (name, seed) in enumerate(todo):
             print(i, name, seed)
+        return
+    if args.list_gpu:
+        for name in args.rankings:
+            if RANKINGS[name].gpu:
+                print(name)
         return
     if args.task is not None:
         todo = [todo[args.task]]
@@ -152,6 +175,12 @@ def main() -> None:
 
         inp = np.load(data.input_path(args.dataset), allow_pickle=True)
         embeddings.load(args.dataset, inp["smiles"], refresh=args.refresh)
+        return
+    if args.stage == "rank":
+        if args.quick:
+            raise SystemExit("--stage rank works on whole datasets; --quick runs rank inside the score stage")
+        rank_gpu(args.dataset, args.rankings)
+        print(f"done in {time.time() - t0:.0f}s")
         return
     if args.stage in ("all", "features", "score", "ae"):
         print(f"loading {args.dataset}…", flush=True)

@@ -26,6 +26,7 @@ class Ranking:
     fn: Callable[[Bundle, int], np.ndarray]
     seeds: tuple[int, ...] = (0,)
     baseline: bool = False  # the random reference every score is normalised against
+    gpu: bool = False  # order is computed by ``--stage rank`` on a GPU, before scoring
 
 
 def _cached(bundle: Bundle, key: str, compute: Callable[[], np.ndarray]) -> np.ndarray:
@@ -39,6 +40,28 @@ def _cached(bundle: Bundle, key: str, compute: Callable[[], np.ndarray]) -> np.n
     np.save(tmp, arr)
     os.replace(tmp, path)  # atomic: parallel jobs may compute the same cache
     return arr
+
+
+GPU_GUARD_N = 50_000  # above this, a GPU ranking refuses to run on a CPU
+
+
+def _gpu_cached(bundle: Bundle, key: str, compute: Callable[[], np.ndarray]) -> np.ndarray:
+    """Like ``_cached``, but refuses to start a large computation without a GPU.
+
+    The scoring array runs on CPU nodes; it should only ever load these orders,
+    which ``--stage rank`` computed on a GPU beforehand.
+    """
+    path = cache_dir() / f"{bundle.slug}_{key}.npy"
+    if not path.is_file() and bundle.n > GPU_GUARD_N and not os.environ.get("ALLOW_CPU_RANK"):
+        import torch
+
+        if not torch.cuda.is_available():
+            raise RuntimeError(
+                f"{path.name} is missing and there is no GPU; run "
+                f"`python -m benchmark --dataset {bundle.slug} --stage rank` on a GPU node first "
+                "(or set ALLOW_CPU_RANK=1)"
+            )
+    return _cached(bundle, key, compute)
 
 
 def live(bundle: Bundle, seed: int) -> np.ndarray:
@@ -75,26 +98,29 @@ def tanimoto_herding(bundle: Bundle, seed: int) -> np.ndarray:
     return _cached(bundle, "order_tanimoto_herding", lambda: herding_order(bundle.ecfp_words, bundle.ecfp_count))
 
 
-def embed_herding(bundle: Bundle, seed: int) -> np.ndarray:
+def embed_herding(bundle, seed: int) -> np.ndarray:
     """Whole-dataset kernel herding on MoLFormer embeddings (no pivot cells)."""
     from app.services.embedding_ranking import herding_order
 
     from .embeddings import load as load_embeddings
 
-    return _cached(
+    # ``bundle`` may be a full Bundle or the lighter data.Inputs: only slug, n and smiles are read.
+    return _gpu_cached(
         bundle,
         "order_embed_herding",
-        lambda: herding_order(load_embeddings(bundle.slug, bundle.smiles)),
+        # The k ladder never goes past n // 2, so herding further would not be scored;
+        # the remainder is ordered randomly (see embedding_ranking.herding_order).
+        lambda: herding_order(load_embeddings(bundle.slug, bundle.smiles), max_picks=bundle.n // 2 + 1),
     )
 
 
-def embed_typicality(bundle: Bundle, seed: int) -> np.ndarray:
+def embed_typicality(bundle, seed: int) -> np.ndarray:
     """Most typical molecule first on MoLFormer embeddings — the ablation for embed_herding."""
     from app.services.embedding_ranking import typicality_order
 
     from .embeddings import load as load_embeddings
 
-    return _cached(
+    return _gpu_cached(
         bundle,
         "order_embed_typicality",
         lambda: typicality_order(load_embeddings(bundle.slug, bundle.smiles)),
@@ -137,8 +163,8 @@ RANKINGS: dict[str, Ranking] = {
         Ranking("tanimoto_diversity", "Tanimoto diversity", tanimoto_diversity),
         Ranking("tanimoto_coverage", "Tanimoto coverage", tanimoto_coverage),
         Ranking("tanimoto_herding", "Tanimoto herding", tanimoto_herding),
-        Ranking("embed_herding", "Embedding herding", embed_herding),
-        Ranking("embed_typicality", "Embedding typicality", embed_typicality),
+        Ranking("embed_herding", "Embedding herding", embed_herding, gpu=True),
+        Ranking("embed_typicality", "Embedding typicality", embed_typicality, gpu=True),
         Ranking("stratified", "Stratified random", stratified, seeds=tuple(range(5))),
         Ranking("shuffled", "Shuffled", shuffled, seeds=tuple(range(10)), baseline=True),
     )

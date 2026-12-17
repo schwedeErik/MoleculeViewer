@@ -1,10 +1,15 @@
 #!/bin/bash
-# Submit the whole benchmark as three chained jobs: features -> scoring array -> report.
+# Submit the whole benchmark as chained jobs:
+#   features (CPU) ─────────────────────────────┐
+#   embed (GPU) -> rank (GPU, embedding orders) ─┴─> scoring array (CPU) -> [ae (GPU)] -> report
 #
 #   DATASET=chembl13m bash backend/benchmark/slurm/submit.sh
 #
 # Optional: PARTITION=<name>, ACCOUNT=<name>, RANKINGS="tanimoto_coverage shuffled" (default: all),
-#           GPU_PARTITION=<name> for the GPU jobs, EMBED=0 to skip the MoLFormer embedding job, AE=1 to add the autoencoder measure (GPU; off by default, see benchmark/autoencoder.py).
+#           GPU_PARTITION=<name> for the GPU jobs, EMBED=0 to skip the MoLFormer embedding job
+#           (embeddings already uploaded), FEATURES=0 to skip the features job (features already
+#           cached), AE=1 to add the autoencoder measure (GPU; off by default, see benchmark/autoencoder.py).
+#           The GPU rank job is submitted whenever an embed_* ranking is selected.
 set -euo pipefail
 : "${DATASET:?set DATASET, e.g. DATASET=chembl13m}"
 
@@ -26,20 +31,39 @@ OPTS=(--export=ALL,DATASET="$DATASET",RANKINGS="${RANKINGS:-}" --parsable)
 [ -n "${PARTITION:-}" ] && OPTS+=(--partition="$PARTITION")
 [ -n "${ACCOUNT:-}" ] && OPTS+=(--account="$ACCOUNT")
 
-F=$(sbatch "${OPTS[@]}" benchmark/slurm/features.slurm)
-DEPS="afterok:$F"
+GPU_RANKINGS=$(python -m benchmark --dataset "$DATASET" --list-gpu ${RANKINGS:+--rankings $RANKINGS})
+
+DEPS=()
+if [ "${FEATURES:-1}" = "1" ]; then
+  F=$(sbatch "${OPTS[@]}" benchmark/slurm/features.slurm)
+  DEPS+=("afterok:$F")
+  echo "features $F"
+fi
+RANK_DEP=()
 if [ "${EMBED:-1}" = "1" ]; then
   E=$(sbatch "${GOPTS_BASE[@]}" benchmark/slurm/embed.slurm)   # independent of features
-  DEPS="$DEPS,afterok:$E"
+  DEPS+=("afterok:$E")
+  RANK_DEP=(--dependency=afterok:"$E")
   echo "embeddings $E (GPU)"
 fi
-S=$(sbatch "${OPTS[@]}" --dependency="$DEPS" --array=0-$((N - 1)) benchmark/slurm/score.slurm)
+if [ -n "$GPU_RANKINGS" ]; then
+  if [ "${EMBED:-1}" != "1" ] && [ ! -f "../data/benchmark/cache/${DATASET}_molformer.npy" ]; then
+    echo "EMBED=0 but ../data/benchmark/cache/${DATASET}_molformer.npy is missing — upload it or drop EMBED=0" >&2
+    exit 1
+  fi
+  K=$(sbatch "${GOPTS_BASE[@]}" ${RANK_DEP[@]+"${RANK_DEP[@]}"} benchmark/slurm/rank.slurm)
+  DEPS+=("afterok:$K")
+  echo "GPU orders $K ($(echo $GPU_RANKINGS))"
+fi
+DEP_OPT=()
+[ ${#DEPS[@]} -gt 0 ] && DEP_OPT=(--dependency="$(IFS=,; echo "${DEPS[*]}")")
+S=$(sbatch "${OPTS[@]}" ${DEP_OPT[@]+"${DEP_OPT[@]}"} --array=0-$((N - 1)) benchmark/slurm/score.slurm)
 if [ "${AE:-0}" = "1" ]; then
   A=$(sbatch "${GOPTS_BASE[@]}" --dependency=afterok:"$S" benchmark/slurm/ae.slurm)
   R=$(sbatch "${OPTS[@]}" --dependency=afterok:"$A" benchmark/slurm/report.slurm)
-  echo "features $F -> scoring $S ($N tasks) -> autoencoder $A (GPU) -> report $R"
+  echo "scoring $S ($N tasks) -> autoencoder $A (GPU) -> report $R"
 else
   R=$(sbatch "${OPTS[@]}" --dependency=afterok:"$S" benchmark/slurm/report.slurm)
-  echo "features $F -> scoring $S ($N tasks) -> report $R"
+  echo "scoring $S ($N tasks) -> report $R"
 fi
 echo "watch with: squeue -u $USER    logs in backend/logs/"

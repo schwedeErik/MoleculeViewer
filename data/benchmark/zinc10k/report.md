@@ -14,7 +14,7 @@ grid inside 161 random viewports.
 
 | ranking | ap_mean_dist | ap_p95_dist | cov_mean_dist | cov_p95_dist | covered_04 | density_fidelity | model_r2 | property_shift | redundancy | scaffold_share | screen_coverage | view_scaffold_share |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Embedding herding | +0.00 | +0.00 | -0.00 | +0.00 | -0.00 | +0.03 | -0.01 | +0.30 | +0.02 | -0.02 | +0.01 | +0.01 |
+| Embedding herding | +0.00 | +0.00 | +0.00 | -0.00 | +0.01 | +0.02 | -0.00 | +0.29 | +0.02 | -0.03 | +0.01 | +0.01 |
 | Embedding typicality | -0.04 | -0.10 | -0.02 | -0.03 | -0.06 | -0.31 | -0.11 | -11.01 | -0.15 | +0.73 | -0.48 | +0.48 |
 | Fixed ranking | -0.03 | -0.00 | -0.03 | -0.00 | -0.03 | -0.36 | -0.26 | -3.20 | +0.12 | +0.07 | +0.14 | +0.07 |
 | Live ranking | -0.03 | -0.00 | -0.03 | -0.00 | -0.03 | -0.36 | -0.26 | -3.20 | +0.12 | +0.07 | +0.14 | +0.07 |
@@ -31,7 +31,7 @@ Mean z-score against the shuffle spread (|z| > 2 is outside random variation):
 
 | ranking | ap_mean_dist | ap_p95_dist | cov_mean_dist | cov_p95_dist | covered_04 | density_fidelity | model_r2 | property_shift | redundancy | scaffold_share | screen_coverage | view_scaffold_share |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Embedding herding | +0.2 | +1.0 | +0.0 | -0.1 | +0.1 | +0.6 | -0.6 | +1.7 | +1.4 | +0.1 | +0.3 | +0.2 |
+| Embedding herding | -0.1 | +1.0 | -0.0 | -0.1 | +0.4 | +0.1 | -0.2 | +1.6 | +1.4 | -0.1 | -0.0 | +0.3 |
 | Embedding typicality | -5.8 | -27.2 | -2.7 | -14.4 | -3.9 | -9.4 | -5.4 | -55.2 | -11.1 | +7.3 | -10.5 | +7.0 |
 | Fixed ranking | -6.2 | -0.5 | -5.7 | -2.5 | -3.8 | -12.9 | -12.6 | -16.5 | +9.3 | +1.0 | +4.7 | +1.7 |
 | Live ranking | -6.2 | -0.5 | -5.7 | -2.5 | -3.8 | -12.9 | -12.6 | -16.5 | +9.3 | +1.0 | +4.7 | +1.7 |
@@ -48,7 +48,7 @@ Mean z-score against the shuffle spread (|z| > 2 is outside random variation):
 
 | ranking | ap_mean_dist | ap_p95_dist | cov_mean_dist | cov_p95_dist | covered_04 | model_r2 | property_shift | redundancy | scaffold_share |
 |---|---|---|---|---|---|---|---|---|---|
-| Embedding herding | +0.00 | +0.01 | +0.00 | -0.00 | +0.01 | +0.01 | +0.22 | +0.01 | -0.00 |
+| Embedding herding | -0.01 | -0.00 | -0.01 | +0.00 | -0.01 | -0.00 | +0.16 | +0.01 | -0.00 |
 | Embedding typicality | -0.03 | -0.10 | -0.02 | -0.04 | -0.03 | -0.11 | -12.61 | -0.16 | +0.68 |
 | Fixed ranking | -0.04 | -0.00 | -0.04 | -0.01 | -0.07 | -0.28 | -4.28 | +0.12 | -0.05 |
 | Live ranking | -0.04 | -0.00 | -0.04 | -0.01 | -0.07 | -0.28 | -4.28 | +0.12 | -0.05 |
@@ -65,7 +65,7 @@ Mean z-score against the shuffle spread (|z| > 2 is outside random variation):
 
 | ranking | 1 | 2 | 4 |
 |---|---|---|---|
-| Embedding herding | +0.06 | +0.03 | +0.03 |
+| Embedding herding | +0.13 | +0.01 | +0.02 |
 | Embedding typicality | -1.53 | -0.53 | -0.16 |
 | Fixed ranking | +0.21 | +0.22 | +0.11 |
 | Live ranking | +0.21 | +0.22 | +0.11 |
@@ -78,7 +78,7 @@ Mean z-score against the shuffle spread (|z| > 2 is outside random variation):
 
 | ranking | 1 | 2 | 4 |
 |---|---|---|---|
-| Embedding herding | +0.08 | -0.01 | -0.03 |
+| Embedding herding | +0.08 | -0.01 | -0.02 |
 | Embedding typicality | -1.35 | -0.47 | -0.12 |
 | Fixed ranking | -1.08 | -0.41 | -0.17 |
 | Live ranking | -1.08 | -0.41 | -0.17 |
@@ -91,7 +91,7 @@ Mean z-score against the shuffle spread (|z| > 2 is outside random variation):
 
 | ranking | 1 | 2 | 4 |
 |---|---|---|---|
-| Embedding herding | +0.04 | +0.02 | -0.00 |
+| Embedding herding | +0.03 | +0.03 | +0.07 |
 | Embedding typicality | +0.46 | +0.46 | +0.36 |
 | Fixed ranking | +0.07 | +0.08 | +0.13 |
 | Live ranking | +0.07 | +0.08 | +0.13 |

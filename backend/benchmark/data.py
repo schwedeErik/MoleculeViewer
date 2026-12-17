@@ -55,6 +55,28 @@ class Bundle:
         return len(self.ids)
 
 
+@dataclass
+class Inputs:
+    """Just the exported input, without fingerprints or properties.
+
+    Enough for rankings that only read embeddings (``--stage rank``), so the GPU
+    job need not wait for the features job.
+    """
+
+    slug: str
+    ids: np.ndarray
+    smiles: np.ndarray
+
+    @property
+    def n(self) -> int:
+        return len(self.ids)
+
+
+def load_inputs(slug: str) -> Inputs:
+    inp = np.load(input_path(slug), allow_pickle=True)
+    return Inputs(slug=slug, ids=inp["ids"], smiles=inp["smiles"])
+
+
 def _features_for_chunk(smiles: list[str]):
     from rdkit import Chem, RDLogger
     from rdkit.Chem import QED, Crippen, Descriptors, Lipinski, rdFingerprintGenerator, rdMolDescriptors
