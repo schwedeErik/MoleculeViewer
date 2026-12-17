@@ -18,6 +18,12 @@ class EmbeddingMethod(Enum):
     MACCS = "maccs"
     MORGAN = "morgan"
     CHEMBERT = "chembert"
+    MOLFORMER = "molformer"
+
+
+#: Methods embedded by a neural model in batches on a GPU rather than per
+#: molecule by RDKit. They take a different path through ``embed_many``.
+NEURAL_METHODS = {EmbeddingMethod.MOLFORMER}
 
 
 # Output dimensionality of each embedding method. The database `embedding`
@@ -26,6 +32,16 @@ EMBEDDING_DIMS = {
     EmbeddingMethod.MACCS: 167,
     EmbeddingMethod.MORGAN: 2048,
     EmbeddingMethod.CHEMBERT: 768,
+    EmbeddingMethod.MOLFORMER: 768,
+}
+
+#: UMAP metric that suits each method. Dense transformer embeddings are compared
+#: by angle, bit fingerprints by position.
+DEFAULT_METRIC = {
+    EmbeddingMethod.MACCS: "euclidean",
+    EmbeddingMethod.MORGAN: "jaccard",
+    EmbeddingMethod.CHEMBERT: "cosine",
+    EmbeddingMethod.MOLFORMER: "cosine",
 }
 
 
@@ -39,6 +55,14 @@ def _embed_mol(mol: Chem.Mol, method: EmbeddingMethod) -> np.ndarray:
     else:
         raise ValueError(f"Unsupported embedding method: {method}")
     return np.array(fp, dtype=np.float32)
+
+
+def _canonical_smiles(smi: str) -> str | None:
+    """Canonical SMILES, or None when RDKit cannot parse it (module-level for multiprocessing)."""
+    if not isinstance(smi, str) or not smi.strip():
+        return None
+    mol = Chem.MolFromSmiles(smi)
+    return None if mol is None else Chem.MolToSmiles(mol)
 
 
 def _pool_worker_init() -> None:
@@ -153,6 +177,40 @@ def _embed_parallel(
     return _finalize_embeddings(kept_smiles, embedding_chunks, dim)
 
 
+def _embed_neural(
+    smiles_list: list[str],
+    method: EmbeddingMethod,
+    *,
+    n_workers: int,
+    show_progress: bool,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Parse with RDKit (parallel), then embed the canonical SMILES in batches on the GPU.
+
+    The model is fed canonical SMILES, which is the form it was trained on, while
+    the dataset keeps the SMILES as they arrived.
+    """
+    if method is not EmbeddingMethod.MOLFORMER:
+        raise ValueError(f"no neural embedder for {method}")
+    from . import molformer
+
+    with Pool(n_workers, initializer=_pool_worker_init) as pool:
+        canonical = list(
+            tqdm(
+                pool.imap(_canonical_smiles, smiles_list, chunksize=_IMAP_CHUNKSIZE),
+                total=len(smiles_list),
+                desc=f"Parsing ({n_workers} workers)",
+                unit="mol",
+                disable=not show_progress,
+            )
+        )
+
+    keep = [i for i, c in enumerate(canonical) if c is not None]
+    if not keep:
+        return np.empty((0,), dtype=object), np.empty((0, EMBEDDING_DIMS[method]), dtype=np.float32)
+    vectors = molformer.embed([canonical[i] for i in keep], show_progress=show_progress)
+    return np.array([smiles_list[i] for i in keep], dtype=object), vectors
+
+
 def embed_smiles(smiles: str, method: EmbeddingMethod = EmbeddingMethod.MACCS) -> np.ndarray:
     """Embed a single SMILES string into a fingerprint vector."""
     mol = Chem.MolFromSmiles(smiles)
@@ -191,6 +249,8 @@ def embed_many(
         return np.empty((0,), dtype=object), np.empty((0, dim), dtype=np.float32)
 
     workers = cpu_count() if n_workers is None else max(1, n_workers)
+    if method in NEURAL_METHODS:
+        return _embed_neural(smiles_list, method, n_workers=workers, show_progress=show_progress)
     if workers <= 1 or len(smiles_list) < 1_000:
         return _embed_sequential(smiles_list, method, show_progress=show_progress)
     return _embed_parallel(

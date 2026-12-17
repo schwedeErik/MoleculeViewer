@@ -22,7 +22,7 @@ import argparse
 from pathlib import Path
 
 from app.services.smiles_downloader import download_smiles_database_huggingface
-from app.services.smiles_processing import EmbeddingMethod, process_and_export
+from app.services.smiles_processing import DEFAULT_METRIC, EmbeddingMethod, process_and_export
 
 
 def main() -> None:
@@ -31,7 +31,11 @@ def main() -> None:
     ap.add_argument("--column", default="smiles", help="SMILES column name")
     ap.add_argument("--limit", type=int, default=1_000_000, help="Max molecules to load")
     ap.add_argument("--method", default="maccs", choices=[m.value for m in EmbeddingMethod])
-    ap.add_argument("--metric", default="euclidean", help="UMAP distance metric")
+    ap.add_argument(
+        "--metric",
+        default=None,
+        help="UMAP distance metric (default: per method — cosine for molformer, euclidean for maccs)",
+    )
     ap.add_argument("--n-neighbors", type=int, default=15)
     ap.add_argument("--min-dist", type=float, default=0.1)
     ap.add_argument("--out-dir", default="./out", help="Directory for the CSV + loader SQL")
@@ -46,6 +50,8 @@ def main() -> None:
     )
     args = ap.parse_args()
 
+    method = EmbeddingMethod(args.method)
+    metric = args.metric or DEFAULT_METRIC[method]
     out_dir = Path(args.out_dir)
     csv_path = out_dir / f"{args.name}.csv"
     sql_path = out_dir / f"{args.name}_load.sql"
@@ -54,16 +60,16 @@ def main() -> None:
     smiles = download_smiles_database_huggingface(args.repo_id, column_name=args.column, limit=args.limit)
     print(f"  got {len(smiles):,} SMILES", flush=True)
 
-    print(f"Embedding ({args.method}), ranking, and projecting (UMAP/{args.metric}) …", flush=True)
+    print(f"Embedding ({args.method}), ranking, and projecting (UMAP/{metric}) …", flush=True)
     n = process_and_export(
         smiles,
-        EmbeddingMethod(args.method),
+        method,
         csv_path=str(csv_path),
         sql_path=str(sql_path),
         dataset_slug=args.dataset_slug or args.name,
         dataset_name=args.dataset_name or args.dataset_slug or args.name,
         umap_kwargs={
-            "metric": args.metric,
+            "metric": metric,
             "n_neighbors": args.n_neighbors,
             "min_dist": args.min_dist,
         },
