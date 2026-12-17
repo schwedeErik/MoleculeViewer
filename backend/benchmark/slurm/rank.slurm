@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=bench-rank
-#SBATCH --gres=gpu:a100:1
+#SBATCH --gres=gpu:v100:1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=48G
 #SBATCH --time=08:00:00

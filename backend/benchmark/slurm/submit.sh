@@ -10,7 +10,7 @@
 #           (embeddings already uploaded), FEATURES=0 to skip the features job (features already
 #           cached), AE=1 to add the autoencoder measure (GPU; off by default, see benchmark/autoencoder.py).
 #           The GPU rank job is submitted whenever an embed_* ranking is selected.
-#           RANK_GPU=a100 (herding, bandwidth-bound) and EMBED_GPU=a30 (embedding, autoencoder) pick
+#           RANK_GPU=v100 (herding) and EMBED_GPU=v100 (embedding, autoencoder) pick
 #           the GPU type per job; set either to "any" to accept whatever GPU is free (see README).
 #           RANK_PARTITION=<name> sends only the herding job to another partition (e.g. gpuidle for the H100).
 set -euo pipefail
@@ -30,8 +30,8 @@ GOPTS_BASE=(--export=ALL,DATASET="$DATASET",RANKINGS="${RANKINGS:-}" --parsable)
 [ -n "${ACCOUNT:-}" ] && GOPTS_BASE+=(--account="$ACCOUNT")
 
 gres() { [ "$1" = "any" ] && echo "--gres=gpu:1" || echo "--gres=gpu:$1:1"; }
-RANK_GRES=$(gres "${RANK_GPU:-a100}")
-EMBED_GRES=$(gres "${EMBED_GPU:-a30}")
+RANK_GRES=$(gres "${RANK_GPU:-v100}")
+EMBED_GRES=$(gres "${EMBED_GPU:-v100}")
 
 N=$(python -m benchmark --dataset "$DATASET" --list-tasks ${RANKINGS:+--rankings $RANKINGS} | wc -l)
 OPTS=(--export=ALL,DATASET="$DATASET",RANKINGS="${RANKINGS:-}" --parsable)
