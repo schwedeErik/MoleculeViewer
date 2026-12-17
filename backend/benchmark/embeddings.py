@@ -55,14 +55,17 @@ def _model(device, *, half: bool):
 
 
 def compute(
-    smiles: np.ndarray, *, batch: int = BATCH, progress_every: int = 50, out: np.ndarray | None = None, half: bool = True
+    smiles: np.ndarray, *, batch: int = BATCH, progress_every: int = 50, out: np.ndarray | None = None, half: bool | None = None
 ) -> np.ndarray:
     """Embed every SMILES. Batches are grouped by length, so padding stays small.
 
-    ``out`` may be a memory-mapped array, so 10M × 768 floats never have to fit in RAM. On a GPU the
-    model runs in half precision; large molecules (peptides in ChEMBL) can overflow float16 to
-    inf/NaN, so any row that comes out non-finite is recomputed with a float32 copy of the model.
+    ``out`` may be a memory-mapped array, so 10M × 768 floats never have to fit in RAM. Runs in
+    float32. ``half=True`` (or EMBED_HALF=1) tries float16 on a GPU first; with the cluster's
+    current torch/transformers, MoLFormer's float16 output was NaN for every molecule (Dec 2026),
+    so any non-finite row is recomputed with a float32 copy of the model.
     """
+    if half is None:
+        half = os.environ.get("EMBED_HALF") == "1"
     import torch
     from transformers import AutoTokenizer
 
