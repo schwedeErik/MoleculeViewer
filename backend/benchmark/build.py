@@ -40,8 +40,8 @@ import numpy as np
 from . import data
 
 # Dimensions UMAP sees: 0 = all 768 (the default). PCA 64 kept only 74% of ChEMBL's variance. Inputs
-# larger than 5 GB (ChEMBL 7 GB, PubChem 31 GB) run cuML batched, with the data in host memory; see
-# project(). UMAP_PCA=<k> projects to k dimensions first.
+# too large for the GPU (PubChem 31 GB; ChEMBL 7 GB on a 16 GB card) run cuML batched, with the data
+# in host memory and clusters sized to the GPU; see project(). UMAP_PCA=<k> reduces to k dimensions first.
 UMAP_PCA = int(os.environ.get("UMAP_PCA", "0"))
 UMAP_KW = {"n_neighbors": 15, "min_dist": 0.1}  # the thesis settings
 TILE_SIZE = 50_000
@@ -126,6 +126,16 @@ def download(slug: str, repo_id: str, column: str = "smiles", splits: list[str] 
 # --------------------------------------------------------------------------- umap
 
 
+def _free_gpu_gb() -> float:
+    """Free memory on the current GPU in GB (cuML's environment has CuPy)."""
+    try:
+        import cupy
+
+        return cupy.cuda.runtime.memGetInfo()[0] / 1e9
+    except Exception:  # noqa: BLE001 - no CuPy/GPU: assume a 16 GB card
+        return 15.0
+
+
 def project(slug: str, *, pca: int = UMAP_PCA, sample: int = 500_000, seed: int = 0) -> np.ndarray:
     """Cosine geometry → PCA → UMAP; cached. Uses cuML on a GPU when it is installed."""
     from sklearn.decomposition import PCA
@@ -167,12 +177,16 @@ def project(slug: str, *, pca: int = UMAP_PCA, sample: int = 500_000, seed: int 
         backend = "cuML (GPU)"
         kw: dict = dict(n_components=2, metric="euclidean", **UMAP_KW)
         # Too large for the GPU at once (PubChem: 31 GB): keep X in host memory and build the kNN graph
-        # with NN-descent in k clusters of ~2 GB each (cuML >= 24.10: build_kwds nnd_n_clusters plus
-        # fit_transform(..., data_on_host=True)). UMAP_BATCHED=1/0 forces it on or off.
+        # with NN-descent in k clusters (cuML 24.10: build_kwds nnd_n_clusters plus
+        # fit_transform(..., data_on_host=True)). Every point lands in 2 clusters, and neighbours are
+        # only found within them, so fewer, larger clusters are more accurate. A cluster's data
+        # (2 × X / k) may take 40% of the free GPU memory; the rest is NN-descent's graphs and
+        # workspace. UMAP_BATCHED=1/0 forces batching on or off, UMAP_NND_CLUSTERS sets k.
         gb = X.nbytes / 1e9
-        batched = os.environ.get("UMAP_BATCHED", "1" if gb > 5 else "0") == "1"
+        budget = 0.4 * _free_gpu_gb()
+        batched = os.environ.get("UMAP_BATCHED", "1" if gb > budget else "0") == "1"
         if batched:
-            k = int(os.environ.get("UMAP_NND_CLUSTERS") or max(2, int(np.ceil(gb / 2))))
+            k = int(os.environ.get("UMAP_NND_CLUSTERS") or max(2, int(np.ceil(2 * gb / budget))))
             kw.update(build_algo="nn_descent", build_kwds={"nnd_n_clusters": k})
             fit_kw["data_on_host"] = True
             backend = f"cuML (GPU), kNN graph in {k} batches, data in host memory ({gb:.1f} GB)"
