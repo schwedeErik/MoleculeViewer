@@ -20,9 +20,10 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."   # backend/
 mkdir -p logs
 source benchmark/slurm/env.sh
+DATA="${CHEMMAPS_DATA:-../data}"
 
-if [ ! -f "../data/benchmark/cache/${DATASET}_input.npz" ]; then
-  echo "missing ../data/benchmark/cache/${DATASET}_input.npz — export it locally with --stage prepare and upload it" >&2
+if [ ! -f "$DATA/benchmark/cache/${DATASET}_input.npz" ]; then
+  echo "missing $DATA/benchmark/cache/${DATASET}_input.npz — export it locally with --stage prepare and upload it" >&2
   exit 1
 fi
 
@@ -55,8 +56,8 @@ if [ "${EMBED:-1}" = "1" ]; then
   echo "embeddings $E (GPU)"
 fi
 if [ -n "$GPU_RANKINGS" ]; then
-  if [ "${EMBED:-1}" != "1" ] && [ ! -f "../data/benchmark/cache/${DATASET}_molformer.npy" ]; then
-    echo "EMBED=0 but ../data/benchmark/cache/${DATASET}_molformer.npy is missing — upload it or drop EMBED=0" >&2
+  if [ "${EMBED:-1}" != "1" ] && [ ! -f "$DATA/benchmark/cache/${DATASET}_molformer.npy" ]; then
+    echo "EMBED=0 but $DATA/benchmark/cache/${DATASET}_molformer.npy is missing — upload it or drop EMBED=0" >&2
     exit 1
   fi
   RANK_OPTS=()

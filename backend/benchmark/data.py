@@ -27,8 +27,14 @@ def repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+def data_root() -> Path:
+    """Where data lives: ``$CHEMMAPS_DATA`` if set (e.g. a scratch filesystem), else ``<repo>/data``."""
+    env = os.environ.get("CHEMMAPS_DATA")
+    return Path(env).expanduser() if env else repo_root() / "data"
+
+
 def cache_dir() -> Path:
-    d = repo_root() / "data" / "benchmark" / "cache"
+    d = data_root() / "benchmark" / "cache"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
