@@ -2,7 +2,7 @@
 # Build a MoLFormer map from a Hugging Face SMILES set and benchmark its rankings, as chained jobs:
 #
 #   download (CPU) ─┬─> embed (GPU) ─┬─> rank (GPU, herding) ─┬─> export (CPU: CSV, tiles, stores)
-#                   │                └─> umap (CPU) ──────────┤
+#                   │                └─> umap (GPU, cuML) ────┤
 #                   └─> features (CPU) ───────────────────────┴─> score array (CPU) -> report
 #
 #   bash backend/benchmark/slurm/submit_map.sh zinc       # ZINC 250k   -> slug zinc250k_mf
@@ -13,7 +13,8 @@
 #   REPO_ID=<hf-dataset> COLUMN=smiles SPLITS="train" LIMIT=0 SLUG=my_mf NAME="My map" bash … custom
 # Further: RANKINGS="…" (benchmark rankings; 'live' never applies here), HERD_PICKS=<n> (herding
 # depth; default n/2), NO_CSV_EMBEDDING=1, BENCH=0 (map only), RANK_GPU / EMBED_GPU (default v100),
-# ARRAY_LIMIT=<k> (scoring tasks running at once; default 4, to leave the cluster to others),
+# UMAP_GPU (default v100; none = umap-learn on CPU, then raise UMAP_CPUS / UMAP_MEM), UMAP_ENV
+# (the RAPIDS env, default chemmaps-umap), ARRAY_LIMIT=<k> (scoring tasks running at once; default 4, to leave the cluster to others),
 # ACCOUNT=<name>. Then fetch locally with backend/scripts/fetch_map.sh <slug>.
 set -Eeuo pipefail
 PRESET="${1:?usage: $0 zinc|chembl|pubchem|custom}"
@@ -30,7 +31,7 @@ case "$PRESET" in
     # One randomised (non-canonical) SMILES per molecule; download canonicalises them. ~2.33M molecules.
     : "${REPO_ID:=fabikru/chembl-2025-randomized-smiles-cleaned-explicit-hs}" "${SPLITS:=train test}"
     : "${SLUG:=chembl_mf}" "${NAME:=ChEMBL (MoLFormer)}" "${RANKINGS:=$CORE}"
-    : "${DOWNLOAD_CPUS:=16}" "${DOWNLOAD_MEM:=32G}" "${UMAP_MEM:=64G}" "${EXPORT_MEM:=48G}"
+    : "${DOWNLOAD_CPUS:=16}" "${DOWNLOAD_MEM:=32G}" "${EXPORT_MEM:=48G}"
     : "${FEATURES_TIME:=06:00:00}" "${SCORE_CPUS:=16}" "${SCORE_MEM:=64G}" "${SCORE_TIME:=24:00:00}" ;;
   pubchem)
     : "${REPO_ID:=sagawa/pubchem-10m-canonicalized}" "${SPLITS:=train validation}"
@@ -39,7 +40,7 @@ case "$PRESET" in
     : "${HERD_PICKS:=1000000}"
     : "${RANKINGS:=$CORE}"
     : "${EMBED_TIME:=12:00:00}" "${EMBED_MEM:=96G}" "${RANK_TIME:=24:00:00}" "${RANK_MEM:=96G}"
-    : "${DOWNLOAD_CPUS:=32}" "${DOWNLOAD_MEM:=64G}" "${UMAP_CPUS:=32}" "${UMAP_MEM:=256G}" "${UMAP_TIME:=48:00:00}" "${EXPORT_CPUS:=32}" "${EXPORT_MEM:=192G}" "${EXPORT_TIME:=24:00:00}"
+    : "${DOWNLOAD_CPUS:=32}" "${DOWNLOAD_MEM:=64G}" "${UMAP_MEM:=96G}" "${UMAP_TIME:=12:00:00}" "${EXPORT_CPUS:=32}" "${EXPORT_MEM:=192G}" "${EXPORT_TIME:=24:00:00}"
     : "${FEATURES_MEM:=192G}" "${FEATURES_TIME:=08:00:00}" "${SCORE_CPUS:=32}" "${SCORE_MEM:=192G}" "${SCORE_TIME:=48:00:00}" ;;
   custom) : "${REPO_ID:?set REPO_ID}" "${SLUG:?set SLUG}" "${NAME:=$SLUG}" "${RANKINGS:=$ALL_BUT_LIVE}" ;;
   *) echo "unknown preset $PRESET (zinc|chembl|pubchem|custom)" >&2; exit 1 ;;
@@ -75,7 +76,8 @@ sub() { JOB=$(sbatch "${BASE[@]}" "$@"); SUBMITTED+=("$JOB"); }
 sub $(res DOWNLOAD) benchmark/slurm/download.slurm; D=$JOB
 sub $(res EMBED) "$(gres "${EMBED_GPU:-v100}")" --dependency=afterok:"$D" benchmark/slurm/embed.slurm; E=$JOB
 sub $(res RANK) "$(gres "${RANK_GPU:-v100}")" --dependency=afterok:"$E" benchmark/slurm/rank.slurm; K=$JOB
-sub $(res UMAP) --dependency=afterok:"$E" benchmark/slurm/umap.slurm; U=$JOB
+UMAP_GRES=(); [ "${UMAP_GPU:-v100}" != "none" ] && UMAP_GRES=("$(gres "${UMAP_GPU:-v100}")")
+sub $(res UMAP) ${UMAP_GRES[@]+"${UMAP_GRES[@]}"} --dependency=afterok:"$E" benchmark/slurm/umap.slurm; U=$JOB
 sub $(res EXPORT) --dependency=afterok:"$K:$U" benchmark/slurm/export.slurm; X=$JOB
 echo "$SLUG from $REPO_ID [$SPLITS]"
 echo "  download $D -> embed $E (GPU) -> rank $K (GPU) + umap $U -> export $X"

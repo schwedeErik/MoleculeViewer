@@ -1,0 +1,18 @@
+# RAPIDS environment for GPU UMAP (umap.slurm), kept apart from chemmaps-bench so cuML's CUDA
+# libraries never clash with the pip-installed PyTorch. Same pins as the earlier build pipeline
+# (scripts/environment.yml), which ran cuML on the cluster's GPUs.
+#
+#   source backend/benchmark/slurm/env.sh
+#   conda env create -f backend/benchmark/slurm/environment-umap.yml
+#   conda activate chemmaps-umap && python -c "from cuml.manifold import UMAP; print('ok')"
+name: chemmaps-umap
+channels:
+  - rapidsai
+  - conda-forge
+  - nvidia
+dependencies:
+  - python=3.11
+  - cuda-version=12.0
+  - cuml=24.10
+  - numpy
+  - scikit-learn
