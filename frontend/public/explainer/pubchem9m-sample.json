@@ -1,0 +1,20 @@
+{
+  "dataset": "pubchem9m",
+  "molecules_total": 8999908,
+  "points": 50000,
+  "scale": 32000,
+  "bounds": {
+    "min_x": -17.331189697265625,
+    "min_y": -15.266362933585878,
+    "max_x": 17.136144535948493,
+    "max_y": 26.400334455321744
+  },
+  "examples": [
+    "CCOP(=O)(c1ccccc1)N1CCOCC1",
+    "Cc1cc(CCCC[NH3+])cc([N+](=O)[O-])c1Cl",
+    "CC([NH2+]CC1(O)CCOC1)c1ccccc1",
+    "Cc1c(Cl)cc(S(=O)(=O)Nc2ccccc2)cc1[N+](=O)[O-]",
+    "Cc1c(C(=O)NNC(=O)Cc2ccc3c(c2)CCCC3)oc2ccccc12",
+    "Cc1ccc2[nH]c(=S)n(Cc3cccc4ccccc34)c2c1"
+  ]
+}

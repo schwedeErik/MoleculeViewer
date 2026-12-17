@@ -1,0 +1,428 @@
+/*
+ * Explainer page. Same tokens as the app — this is the same product, not a
+ * separate brand. The only material the page adds is the point cloud itself:
+ * real molecules, drawn with the viridis scale the map uses for rank.
+ */
+
+.ex {
+  --ex-measure: 54ch;
+  min-height: 100%;
+  background: var(--bg);
+  color: var(--ink);
+}
+
+.ex-bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px clamp(16px, 4vw, 48px);
+  background: var(--overlay);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--line);
+}
+
+.ex-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ex-link {
+  font: inherit;
+  white-space: nowrap;
+  color: var(--ink);
+  background: none;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control);
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+.ex-link:hover {
+  background: var(--surface-hover);
+}
+
+/* ---- scroll stage: one canvas stays put while the page moves past it ---- */
+
+.ex-stage {
+  position: relative;
+}
+
+.ex-stage-sticky {
+  position: sticky;
+  top: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.ex-stage-canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+}
+
+/*
+ * The captions sit over a dense point cloud. Two scrims keep them readable
+ * without hiding the map: one up the bottom edge, one across the column the
+ * text occupies.
+ */
+.ex-stage-sticky::after,
+.ex-stage-sticky::before {
+  content: '';
+  position: absolute;
+  z-index: 1; /* above the canvas, below the captions */
+  pointer-events: none;
+}
+
+.ex-stage-sticky::after {
+  inset: auto 0 0;
+  height: 58%;
+  background: linear-gradient(to top, var(--bg) 10%, color-mix(in srgb, var(--bg) 62%, transparent) 46%, transparent);
+}
+
+.ex-stage-sticky::before {
+  inset: 0;
+  background: linear-gradient(
+    to right,
+    var(--bg) 0%,
+    color-mix(in srgb, var(--bg) 78%, transparent) 26%,
+    transparent 56%
+  );
+}
+
+.ex-stage-captions {
+  position: relative;
+  z-index: 2;
+  align-self: end;
+  width: min(100%, 1180px);
+  padding: 0 clamp(16px, 4vw, 48px) clamp(48px, 12vh, 132px);
+}
+
+.ex-beat {
+  grid-area: 1 / 1;
+  max-width: 44ch;
+  opacity: 0;
+  transform: translateY(14px);
+  transition: opacity 420ms ease, transform 420ms ease;
+  pointer-events: none;
+}
+
+.ex-stage-captions {
+  display: grid;
+}
+
+.ex-beat[data-active='true'] {
+  opacity: 1;
+  transform: none;
+}
+
+.ex-beat h2 {
+  margin: 0 0 10px;
+  font-size: clamp(1.9rem, 4.6vw, 3.1rem);
+  font-weight: 600;
+  line-height: 1.05;
+  letter-spacing: -0.022em;
+  text-wrap: balance;
+}
+
+.ex-beat p {
+  margin: 0;
+  max-width: 46ch;
+  font-size: 1.05rem;
+  line-height: 1.62;
+  color: var(--ink);
+}
+
+.ex-stage-progress {
+  position: absolute;
+  z-index: 2;
+  left: clamp(16px, 4vw, 48px);
+  bottom: clamp(20px, 5vh, 48px);
+  display: flex;
+  gap: 6px;
+}
+
+.ex-stage-progress span {
+  width: 26px;
+  height: 2px;
+  background: var(--line-strong);
+  transition: background 300ms ease;
+}
+
+.ex-stage-progress span[data-done='true'] {
+  background: var(--accent);
+}
+
+.ex-stage-static {
+  display: grid;
+  gap: 24px;
+  padding: clamp(24px, 5vh, 56px) clamp(16px, 4vw, 48px);
+}
+
+.ex-stage-static .ex-canvas {
+  aspect-ratio: 1;
+  max-height: min(60vh, 540px);
+  margin-inline: auto;
+}
+
+.ex-stage-static-text section {
+  max-width: var(--ex-measure);
+  margin-bottom: 20px;
+}
+
+.ex-stage-static-text h2 {
+  margin: 0 0 8px;
+  font-size: clamp(1.4rem, 3vw, 1.9rem);
+  font-weight: 600;
+  line-height: 1.18;
+}
+
+.ex-stage-static-text p {
+  margin: 0;
+  color: var(--ink-2);
+  line-height: 1.6;
+}
+
+.ex-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---- hero: text sits in the left third, the cloud fills the rest ---- */
+
+.ex-hero {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  align-items: center;
+  gap: clamp(24px, 4vw, 64px);
+  padding: clamp(32px, 6vh, 88px) clamp(16px, 4vw, 48px);
+  min-height: min(82vh, 760px);
+}
+
+.ex-hero-text h1 {
+  margin: 0 0 20px;
+  font-size: clamp(2.1rem, 5.2vw, 3.6rem);
+  font-weight: 600;
+  line-height: 1.04;
+  letter-spacing: -0.022em;
+}
+
+.ex-hero-text p,
+.ex-scene-text p,
+.ex-close p,
+.ex-note {
+  margin: 0 0 16px;
+  max-width: var(--ex-measure);
+  font-size: 1.03rem;
+  line-height: 1.62;
+  color: var(--ink-2);
+}
+
+.ex-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+.ex-hero .ex-canvas {
+  aspect-ratio: 1;
+  max-height: min(70vh, 620px);
+  margin-inline: auto;
+}
+
+/* ---- scenes ---- */
+
+.ex-scene {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(24px, 4vw, 64px);
+  padding: clamp(40px, 8vh, 96px) clamp(16px, 4vw, 48px);
+  border-top: 1px solid var(--line);
+}
+
+.ex-scene-reverse .ex-scene-text {
+  order: 2;
+}
+
+.ex-scene-stacked,
+.ex-scene-key,
+.ex-close {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ex-scene-text h2,
+.ex-close h2 {
+  margin: 0 0 14px;
+  font-size: clamp(1.45rem, 3vw, 2.05rem);
+  font-weight: 600;
+  line-height: 1.18;
+  letter-spacing: -0.015em;
+}
+
+.ex-scene-figure .ex-canvas {
+  aspect-ratio: 1;
+  max-height: min(56vh, 480px);
+  margin-inline: auto;
+}
+
+.ex-structures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+}
+
+.ex-structure {
+  display: grid;
+  place-items: center;
+  padding: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+}
+
+/* ---- the comparison: the page's one bold moment ---- */
+
+.ex-compare {
+  margin-top: 8px;
+}
+
+.ex-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(12px, 2vw, 24px);
+}
+
+.ex-panel {
+  margin: 0;
+  padding: 0;
+  background: var(--map-bg);
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  overflow: hidden;
+}
+
+.ex-panel-key {
+  border-color: var(--accent);
+}
+
+.ex-panel .ex-canvas {
+  aspect-ratio: 1;
+}
+
+.ex-panel figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 0.92rem;
+}
+
+.ex-num {
+  font-family: var(--font-mono);
+  font-size: 0.86rem;
+  font-weight: 400;
+  color: var(--ink-2);
+}
+
+.ex-panel-key figcaption .ex-num {
+  color: var(--accent);
+}
+
+.ex-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  margin: 20px 0 12px;
+}
+
+.ex-control label {
+  font-size: 0.95rem;
+  color: var(--ink-2);
+}
+
+.ex-control input[type='range'] {
+  flex: 1 1 220px;
+  min-width: 180px;
+  accent-color: var(--accent);
+}
+
+/* ---- close ---- */
+
+.ex-close {
+  padding: clamp(48px, 10vh, 112px) clamp(16px, 4vw, 48px) clamp(64px, 12vh, 128px);
+  border-top: 1px solid var(--line);
+}
+
+.ex-cta {
+  margin-top: 8px;
+  padding: 11px 20px;
+  font: inherit;
+  font-weight: 500;
+  color: var(--accent-ink);
+  background: var(--accent);
+  border: none;
+  border-radius: var(--r-control);
+  cursor: pointer;
+}
+
+.ex-cta:hover {
+  background: var(--accent-hover);
+}
+
+.ex :focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+@media (max-width: 860px) {
+  .ex-hero,
+  .ex-scene {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ex-hero {
+    min-height: 0;
+  }
+
+  .ex-scene-reverse .ex-scene-text {
+    order: 0;
+  }
+
+  /* The two panels stay side by side at every width: seeing them together is the point. */
+  .ex-compare-grid {
+    gap: 8px;
+  }
+
+  .ex-panel figcaption {
+    display: grid;
+    gap: 2px;
+    padding: 8px 10px;
+    font-size: 0.82rem;
+  }
+
+  .ex-num {
+    font-size: 0.78rem;
+  }
+
+  .ex-hero .ex-canvas,
+  .ex-scene-figure .ex-canvas {
+    max-height: none;
+  }
+}

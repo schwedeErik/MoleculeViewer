@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { isStatic, loadDatasetsCatalog } from './config';
 import { DatasetPreview } from './DatasetPreview';
 import { DatasetUpload } from './DatasetUpload';
@@ -9,11 +9,42 @@ import { useAppStore } from './store';
 import { embeddingMethodLabel, type DatasetInfo } from './types';
 import { ThemeToggle, Wordmark } from './ui';
 
+/** Loaded only when the explainer is opened, so the map's bundle stays small. */
+const Explainer = lazy(() =>
+  import('./explainer/Explainer').then((m) => ({ default: m.Explainer }))
+);
+
+/** The explainer lives at #/about so the link survives a reload on static hosting. */
+function useHashRoute(): [string, (hash: string) => void] {
+  const [hash, setHash] = useState(() => window.location.hash);
+  useEffect(() => {
+    const onChange = () => setHash(window.location.hash);
+    window.addEventListener('hashchange', onChange);
+    return () => window.removeEventListener('hashchange', onChange);
+  }, []);
+  return [hash, (next: string) => { window.location.hash = next; }];
+}
+
 export function App() {
+  const [hash, setHash] = useHashRoute();
+
+  if (hash === '#/about') {
+    return (
+      <div className="app">
+        <main className="app-main">
+          <Suspense fallback={<div className="empty-state">Loading…</div>}>
+            <Explainer onOpenMap={() => setHash('')} />
+          </Suspense>
+        </main>
+        <LegalFooter />
+      </div>
+    );
+  }
+
   return (
     <div className="app">
       <main className="app-main">
-        <AppScreens />
+        <AppScreens onOpenExplainer={() => setHash('#/about')} />
       </main>
       <LegalFooter />
     </div>
@@ -30,7 +61,7 @@ function ordersLabel(orders: DatasetInfo['deepscatter_orders']): string {
   return 'Map tiles not built yet';
 }
 
-function AppScreens() {
+function AppScreens({ onOpenExplainer }: { onOpenExplainer: () => void }) {
   const apiBase = useAppStore((s) => s.apiBase);
   const datasetSlug = useAppStore((s) => s.datasetSlug);
   const setDatasetSlug = useAppStore((s) => s.setDatasetSlug);
@@ -133,6 +164,12 @@ function AppScreens() {
           Each point is a molecule, placed next to structurally similar ones (MACCS
           fingerprints projected to 2D with UMAP). Representative molecules load first, so
           the overview stays readable from millions of points down to single structures.
+        </p>
+        <p className="start-lede">
+          <button type="button" className="link-button" onClick={onOpenExplainer}>
+            How this works
+          </button>{' '}
+          explains the project in plain language, with the ranking demo.
         </p>
         <ul className="start-meta">
           <li>
