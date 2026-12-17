@@ -28,8 +28,9 @@ back to half precision, where near-ties may break differently.
 Herding the full order would need one pass per molecule. Instead the first
 ``max_picks`` get a herded order and the rest follow in random order — they only
 matter at zoom levels where everything is shown anyway. On a V100 one float32
-step over 1.4M molecules reads 4 GB, a few milliseconds, so 700k picks should
-take one to two hours; on a CPU the same run would take days, which is why the benchmark computes these
+step over 1.4M molecules reads 4 GB; measured on a V100, ZINC 250k herds at
+~985 picks/s (125k picks in 143 s), so 680k picks over 1.4M molecules take about
+an hour; on a CPU the same run would take days, which is why the benchmark computes these
 orders in a separate GPU stage (``--stage rank``).
 """
 

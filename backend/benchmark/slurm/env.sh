@@ -7,10 +7,8 @@ fi
 if ! command -v conda >/dev/null 2>&1 && command -v module >/dev/null 2>&1; then
   module load miniforge3/latest
 fi
-# Elwetritsch (RPTU) wants this module loaded before a job uses a GPU; harmless elsewhere.
-if [ -n "${CUDA_VISIBLE_DEVICES:-}" ] && command -v module >/dev/null 2>&1; then
-  module load nvidia/latest || true
-fi
+# No CUDA module needed: the PyTorch wheels bring their own CUDA runtime. (Elwetritsch's docs name
+# nvidia/latest, but that module does not exist there.)
 source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate chemmaps-bench
 
