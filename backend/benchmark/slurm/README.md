@@ -42,7 +42,7 @@ the preset, and `custom` builds any other set (`REPO_ID=… SLUG=… NAME=… �
 | download | downloads the SMILES, canonicalises them with RDKit, drops unparseable ones and duplicates (the log reports both), computes MACCS keys |
 | embed | MoLFormer-XL, one 768-d vector per molecule, written straight to disk |
 | rank | whole-dataset kernel herding: rank 1 = most representative. Herds n/2 picks, the rest follows randomly; PubChem herds 1M (`HERD_PICKS`), in half precision on the V100 |
-| umap | L2-normalised embeddings → UMAP on all 768 dimensions (PubChem: PCA 128 first, as 31 GB does not fit a V100; `UMAP_PCA` overrides) → (15 neighbours, min_dist 0.1) with cuML on a V100, in the separate RAPIDS env `chemmaps-umap` (`environment-umap.yml`); `UMAP_GPU=none` runs umap-learn on CPU instead |
+| umap | L2-normalised embeddings → UMAP on all 768 dimensions; ChEMBL and PubChem (7 and 31 GB) run cuML batched, building the neighbour graph in ~2 GB pieces with the data in host memory (`UMAP_PCA=<k>` reduces first) → (15 neighbours, min_dist 0.1) with cuML on a V100, in the separate RAPIDS env `chemmaps-umap` (`environment-umap.yml`); `UMAP_GPU=none` runs umap-learn on CPU instead |
 | export | `data/maps/<slug>/csv/<slug>.csv` (smiles, rank, lng, lat, embedding) and `data/maps/<slug>/app/`: compact tiles (`ranked/`, `shuffled/`), SMILES store, embedding store (float16 by rank), `dataset.json` |
 | features, score, report | the benchmark on the same data, without `live` (it only exists for database exports); ChEMBL and PubChem also without the Tanimoto rankings |
 

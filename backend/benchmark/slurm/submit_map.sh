@@ -39,11 +39,9 @@ case "$PRESET" in
     : "${SLUG:=pubchem10m_mf}" "${NAME:=PubChem 10M (MoLFormer)}"
     # 1M herded picks (~5-6 h on a V100 in half precision); the rest follows in random order.
     : "${HERD_PICKS:=1000000}"
-    # 10M × 768 float32 (31 GB) does not fit a V100: UMAP sees PCA 128 instead of all 768 dimensions.
-    : "${UMAP_PCA:=128}"; export UMAP_PCA
     : "${RANKINGS:=$CORE}"
     : "${EMBED_TIME:=12:00:00}" "${EMBED_MEM:=96G}" "${RANK_TIME:=24:00:00}" "${RANK_MEM:=96G}"
-    : "${DOWNLOAD_CPUS:=32}" "${DOWNLOAD_MEM:=64G}" "${UMAP_MEM:=96G}" "${UMAP_TIME:=12:00:00}" "${EXPORT_CPUS:=32}" "${EXPORT_MEM:=192G}" "${EXPORT_TIME:=24:00:00}"
+    : "${DOWNLOAD_CPUS:=32}" "${DOWNLOAD_MEM:=64G}" "${UMAP_MEM:=128G}" "${UMAP_TIME:=12:00:00}" "${EXPORT_CPUS:=32}" "${EXPORT_MEM:=192G}" "${EXPORT_TIME:=24:00:00}"
     : "${FEATURES_MEM:=192G}" "${FEATURES_TIME:=08:00:00}" "${SCORE_CPUS:=32}" "${SCORE_MEM:=192G}" "${SCORE_TIME:=48:00:00}" ;;
   custom) : "${REPO_ID:?set REPO_ID}" "${SLUG:?set SLUG}" "${NAME:=$SLUG}" "${RANKINGS:=$ALL_BUT_LIVE}" ;;
   *) echo "unknown preset $PRESET (zinc|chembl|pubchem|custom)" >&2; exit 1 ;;

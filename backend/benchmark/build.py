@@ -39,9 +39,9 @@ import numpy as np
 
 from . import data
 
-# Dimensions UMAP sees: 0 = all 768 (the default; cuML holds n × 768 float32 on the GPU, 7 GB for
-# ChEMBL). PCA 64 kept only 74% of ChEMBL's variance. PubChem (31 GB at 768) does not fit a V100 and
-# uses 128 (set in submit_map.sh). UMAP_PCA overrides.
+# Dimensions UMAP sees: 0 = all 768 (the default). PCA 64 kept only 74% of ChEMBL's variance. Inputs
+# larger than 5 GB (ChEMBL 7 GB, PubChem 31 GB) run cuML batched, with the data in host memory; see
+# project(). UMAP_PCA=<k> projects to k dimensions first.
 UMAP_PCA = int(os.environ.get("UMAP_PCA", "0"))
 UMAP_KW = {"n_neighbors": 15, "min_dist": 0.1}  # the thesis settings
 TILE_SIZE = 50_000
@@ -156,13 +156,27 @@ def project(slug: str, *, pca: int = UMAP_PCA, sample: int = 500_000, seed: int 
         kept = float(model.explained_variance_ratio_.sum())
         print(f"  PCA 768 -> {pca} on {len(fit_idx):,} molecules keeps {kept:.1%} of the variance ({time.time() - t0:.0f}s)", flush=True)
     else:
-        X = normed(0, n)
+        X = np.empty((n, E.shape[1]), dtype=np.float32)  # filled in chunks: no second full-size copy
+        for a in range(0, n, 500_000):
+            X[a : a + 500_000] = normed(a, min(a + 500_000, n))
 
+    fit_kw: dict = {}
     try:
         from cuml.manifold import UMAP  # noqa: F401
 
         backend = "cuML (GPU)"
-        reducer = UMAP(n_components=2, metric="euclidean", **UMAP_KW)
+        kw: dict = dict(n_components=2, metric="euclidean", **UMAP_KW)
+        # Too large for the GPU at once (PubChem: 31 GB): keep X in host memory and build the kNN graph
+        # with NN-descent in k clusters of ~2 GB each (cuML >= 24.10: build_kwds nnd_n_clusters plus
+        # fit_transform(..., data_on_host=True)). UMAP_BATCHED=1/0 forces it on or off.
+        gb = X.nbytes / 1e9
+        batched = os.environ.get("UMAP_BATCHED", "1" if gb > 5 else "0") == "1"
+        if batched:
+            k = int(os.environ.get("UMAP_NND_CLUSTERS") or max(2, int(np.ceil(gb / 2))))
+            kw.update(build_algo="nn_descent", build_kwds={"nnd_n_clusters": k})
+            fit_kw["data_on_host"] = True
+            backend = f"cuML (GPU), kNN graph in {k} batches, data in host memory ({gb:.1f} GB)"
+        reducer = UMAP(**kw)
     except ImportError:
         if os.environ.get("REQUIRE_GPU_UMAP") == "1":
             raise SystemExit("cuML is not importable in this environment, but the job asked for GPU UMAP")
@@ -171,7 +185,7 @@ def project(slug: str, *, pca: int = UMAP_PCA, sample: int = 500_000, seed: int 
         backend = "umap-learn (CPU)"
         reducer = UMAP(n_components=2, metric="euclidean", n_jobs=data._workers(), low_memory=True, **UMAP_KW)
     print(f"  UMAP on {n:,} × {X.shape[1]} with {backend}…", flush=True)
-    xy = np.asarray(reducer.fit_transform(X), dtype=np.float32)
+    xy = np.asarray(reducer.fit_transform(X, **fit_kw), dtype=np.float32)
     path = umap_path(slug)
     tmp = path.with_name(f".{path.stem}.tmp.npy")
     np.save(tmp, xy)
