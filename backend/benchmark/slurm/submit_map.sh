@@ -15,7 +15,8 @@
 # depth; default n/2), NO_CSV_EMBEDDING=1, BENCH=0 (map only), RANK_GPU / EMBED_GPU (default v100),
 # UMAP_GPU (default v100; none = umap-learn on CPU, then raise UMAP_CPUS / UMAP_MEM), UMAP_ENV
 # (the RAPIDS env, default chemmaps-umap), ARRAY_LIMIT=<k> (scoring tasks running at once; default 4, to leave the cluster to others),
-# ACCOUNT=<name>. Then fetch locally with backend/scripts/fetch_map.sh <slug>.
+# ACCOUNT=<name>, FROM=embed (resubmit from the embeddings: reuses download and features, repairs
+# NaN/inf rows in cached embeddings). Then fetch locally with backend/scripts/fetch_map.sh <slug>.
 set -Eeuo pipefail
 PRESET="${1:?usage: $0 zinc|chembl|pubchem|custom}"
 ALL_BUT_LIVE="embed_herding embed_typicality fixed tanimoto_diversity tanimoto_coverage tanimoto_herding stratified shuffled"
@@ -73,19 +74,29 @@ trap rollback ERR
 # sub <sbatch args>: submits and leaves the job id in $JOB (not via $(…), which would lose SUBMITTED)
 sub() { JOB=$(sbatch "${BASE[@]}" "$@"); SUBMITTED+=("$JOB"); }
 
-sub $(res DOWNLOAD) benchmark/slurm/download.slurm; D=$JOB
-sub $(res EMBED) "$(gres "${EMBED_GPU:-v100}")" --dependency=afterok:"$D" benchmark/slurm/embed.slurm; E=$JOB
-sub $(res RANK) "$(gres "${RANK_GPU:-v100}")" --dependency=afterok:"$E" benchmark/slurm/rank.slurm; K=$JOB
+# after <job ids…>: a --dependency=afterok:… option for the ids that are set (none: no option)
+after() { local ids=(); for i in "$@"; do [ -n "$i" ] && ids+=("$i"); done; [ ${#ids[@]} -gt 0 ] && echo "--dependency=afterok:$(IFS=:; echo "${ids[*]}")"; true; }
+
+# FROM=embed resubmits from the embeddings on: no download, no features (both reuse their cache).
+# The embed stage then checks the cached file and repairs NaN/inf rows.
+D=""; F=""
+case "${FROM:-download}" in
+  download) sub $(res DOWNLOAD) benchmark/slurm/download.slurm; D=$JOB ;;
+  embed) ;;
+  *) echo "FROM must be download or embed" >&2; exit 1 ;;
+esac
+sub $(res EMBED) "$(gres "${EMBED_GPU:-v100}")" $(after "$D") benchmark/slurm/embed.slurm; E=$JOB
+sub $(res RANK) "$(gres "${RANK_GPU:-v100}")" $(after "$E") benchmark/slurm/rank.slurm; K=$JOB
 UMAP_GRES=(); [ "${UMAP_GPU:-v100}" != "none" ] && UMAP_GRES=("$(gres "${UMAP_GPU:-v100}")")
-sub $(res UMAP) ${UMAP_GRES[@]+"${UMAP_GRES[@]}"} --dependency=afterok:"$E" benchmark/slurm/umap.slurm; U=$JOB
-sub $(res EXPORT) --dependency=afterok:"$K:$U" benchmark/slurm/export.slurm; X=$JOB
+sub $(res UMAP) ${UMAP_GRES[@]+"${UMAP_GRES[@]}"} $(after "$E") benchmark/slurm/umap.slurm; U=$JOB
+sub $(res EXPORT) $(after "$K" "$U") benchmark/slurm/export.slurm; X=$JOB
 echo "$SLUG from $REPO_ID [$SPLITS]"
-echo "  download $D -> embed $E (GPU) -> rank $K (GPU) + umap $U -> export $X"
+echo "  ${D:+download $D -> }embed $E (GPU) -> rank $K (GPU) + umap $U (GPU) -> export $X"
 if [ "${BENCH:-1}" = "1" ]; then
   N=$(python -m benchmark --dataset "$SLUG" --list-tasks --rankings $RANKINGS | wc -l)
-  sub $(res FEATURES) --dependency=afterok:"$D" benchmark/slurm/features.slurm; F=$JOB
-  sub $(res SCORE) --dependency=afterok:"$F:$K:$U" --array=0-$((N - 1))%"${ARRAY_LIMIT:-4}" benchmark/slurm/score.slurm; S=$JOB
-  sub --dependency=afterok:"$S" benchmark/slurm/report.slurm; R=$JOB
-  echo "  features $F -> score $S ($N tasks: $RANKINGS) -> report $R"
+  if [ -n "$D" ]; then sub $(res FEATURES) $(after "$D") benchmark/slurm/features.slurm; F=$JOB; fi
+  sub $(res SCORE) $(after "$F" "$K" "$U") --array=0-$((N - 1))%"${ARRAY_LIMIT:-4}" benchmark/slurm/score.slurm; S=$JOB
+  sub $(after "$S") benchmark/slurm/report.slurm; R=$JOB
+  echo "  ${F:+features $F -> }score $S ($N tasks: $RANKINGS) -> report $R"
 fi
 echo "watch with: squeue -u $USER    logs in backend/logs/    then locally: bash backend/scripts/fetch_map.sh $SLUG"

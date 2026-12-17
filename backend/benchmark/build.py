@@ -129,9 +129,14 @@ def project(slug: str, *, pca: int = UMAP_PCA, sample: int = 500_000, seed: int 
 
     from .embeddings import embedding_path
 
+    from .embeddings import nonfinite_rows
+
     E = np.load(embedding_path(slug), mmap_mode="r")
     n = len(E)
     t0 = time.time()
+    bad = nonfinite_rows(E)
+    if len(bad):
+        raise SystemExit(f"{len(bad):,} embedding rows are NaN/inf (first {bad[0]}); rerun --stage embed to repair them")
 
     def normed(a: int, b: int) -> np.ndarray:
         x = np.asarray(E[a:b], dtype=np.float32)

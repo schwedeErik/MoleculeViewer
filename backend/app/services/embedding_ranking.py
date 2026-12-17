@@ -64,6 +64,8 @@ def _prepare(embeddings: np.ndarray, device, *, half: bool = True, chunk: int = 
     X = torch.empty(embeddings.shape, dtype=dtype, device=device)
     for a in range(0, len(embeddings), chunk):
         part = torch.from_numpy(np.array(embeddings[a : a + chunk], dtype=np.float32))  # a writable copy
+        if not torch.isfinite(part).all():
+            raise ValueError(f"embeddings contain NaN/inf (rows {a:,}-{a + len(part):,}); rerun the embed stage to repair them")
         X[a : a + chunk] = torch.nn.functional.normalize(part, dim=1).to(device=device, dtype=dtype)
     return X
 

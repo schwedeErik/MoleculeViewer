@@ -31,6 +31,7 @@ the report merges every part present, so re-scoring one ranking keeps the rest.
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import time
 from pathlib import Path
@@ -199,7 +200,10 @@ def main() -> None:
         from . import embeddings
 
         inp = np.load(data.input_path(args.dataset), allow_pickle=True)
+        existed = os.path.isfile(embeddings.embedding_path(args.dataset)) and not args.refresh
         embeddings.load(args.dataset, inp["smiles"], refresh=args.refresh)
+        if existed:  # rerunning the stage on a cached file checks it and repairs NaN/inf rows
+            embeddings.repair(args.dataset, inp["smiles"])
         return
     if args.stage == "rank":
         if args.quick:

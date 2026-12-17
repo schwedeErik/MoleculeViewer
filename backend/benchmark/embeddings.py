@@ -45,21 +45,32 @@ def _device():
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
-def compute(smiles: np.ndarray, *, batch: int = BATCH, progress_every: int = 50, out: np.ndarray | None = None) -> np.ndarray:
-    """Embed every SMILES. Batches are grouped by length, so padding stays small.
+def _model(device, *, half: bool):
+    from transformers import AutoModel
 
-    ``out`` may be a memory-mapped array, so 10M × 768 floats never have to fit in RAM.
-    """
-    import torch
-    from transformers import AutoModel, AutoTokenizer
-
-    device = _device()
-    tok = AutoTokenizer.from_pretrained(MODEL, revision=REVISION, trust_remote_code=True)
     model = AutoModel.from_pretrained(
         MODEL, revision=REVISION, deterministic_eval=True, trust_remote_code=True
     ).eval().to(device)
-    if device.type == "cuda":
-        model = model.half()
+    return model.half() if half and device.type == "cuda" else model
+
+
+def compute(
+    smiles: np.ndarray, *, batch: int = BATCH, progress_every: int = 50, out: np.ndarray | None = None, half: bool = True
+) -> np.ndarray:
+    """Embed every SMILES. Batches are grouped by length, so padding stays small.
+
+    ``out`` may be a memory-mapped array, so 10M × 768 floats never have to fit in RAM. On a GPU the
+    model runs in half precision; large molecules (peptides in ChEMBL) can overflow float16 to
+    inf/NaN, so any row that comes out non-finite is recomputed with a float32 copy of the model.
+    """
+    import torch
+    from transformers import AutoTokenizer
+
+    device = _device()
+    tok = AutoTokenizer.from_pretrained(MODEL, revision=REVISION, trust_remote_code=True)
+    model = _model(device, half=half)
+    model32 = None if device.type == "cuda" and half else model
+    redone = 0
 
     if out is None:
         out = np.empty((len(smiles), DIM), dtype=np.float32)
@@ -71,12 +82,45 @@ def compute(smiles: np.ndarray, *, batch: int = BATCH, progress_every: int = 50,
             texts = [smiles[i] if smiles[i] else "C" for i in idx]  # placeholder for empty input
             enc = tok(texts, padding=True, truncation=True, max_length=MAX_TOKENS, return_tensors="pt")
             enc = {k: v.to(device) for k, v in enc.items()}
-            out[idx] = model(**enc).pooler_output.float().cpu().numpy()
+            emb = model(**enc).pooler_output.float()
+            bad = ~torch.isfinite(emb).all(dim=1)
+            if bad.any():
+                if model32 is None:
+                    model32 = _model(device, half=False)
+                emb[bad] = model32(**{k: v[bad] for k, v in enc.items()}).pooler_output.float()
+                redone += int(bad.sum())
+            out[idx] = emb.cpu().numpy()
             if progress_every and n and n % progress_every == 0:
                 done = s + len(idx)
                 rate = done / (time.time() - t0)
                 print(f"    {done:,}/{len(smiles):,} ({rate:,.0f}/s, {(len(smiles) - done) / rate / 60:.0f} min left)", flush=True)
+    if redone:
+        print(f"    {redone:,} molecules overflowed float16 and were recomputed in float32", flush=True)
     return out
+
+
+def nonfinite_rows(arr: np.ndarray, chunk: int = 1 << 18) -> np.ndarray:
+    """Indices of rows with NaN or inf, scanned in chunks (works on a memmap)."""
+    bad = [a + np.flatnonzero(~np.isfinite(np.asarray(arr[a : a + chunk])).all(axis=1)) for a in range(0, len(arr), chunk)]
+    return np.concatenate(bad) if bad else np.empty(0, dtype=np.int64)
+
+
+def repair(slug: str, smiles: np.ndarray) -> int:
+    """Recompute, in float32, the rows of a cached embedding file that are NaN/inf. Returns how many."""
+    path = embedding_path(slug)
+    arr = np.load(path, mmap_mode="r+")
+    bad = nonfinite_rows(arr)
+    if not len(bad):
+        print(f"  {path}: all {len(arr):,} rows finite", flush=True)
+        return 0
+    print(f"  {path}: {len(bad):,} non-finite rows; recomputing them in float32…", flush=True)
+    arr[bad] = compute(smiles[bad], half=False, progress_every=0)
+    arr.flush()
+    still = nonfinite_rows(arr[bad]) if len(bad) else []
+    if len(still):
+        raise RuntimeError(f"{len(still)} rows are still non-finite in float32; first: {smiles[bad[still[0]]]!r}")
+    print(f"  repaired {len(bad):,} rows", flush=True)
+    return len(bad)
 
 
 def load(slug: str, smiles: np.ndarray | None = None, *, refresh: bool = False) -> np.ndarray:
