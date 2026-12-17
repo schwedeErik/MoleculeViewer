@@ -53,7 +53,7 @@ The environment includes PyTorch 2.6 built for CUDA 12.4 (supports the V100). It
 NVIDIA driver of version 525 or newer on the GPU nodes; check on a GPU node with:
 
 ```bash
-srun --gres=gpu:a100:1 --partition=gpu nvidia-smi
+srun --gres=gpu:a100:1 --time=00:05:00 nvidia-smi
 ```
 
 ### MoLFormer weights
@@ -70,8 +70,9 @@ python -c "from benchmark.embeddings import MODEL, REVISION; from transformers i
 
 ### Which GPU (RPTU Elwetritsch)
 
-Elwetritsch selects the card type through Gres (`--gres=gpu:<type>:<n>`); its documented batch
-partition for GPUs is `gpu` (10-day limit). Types seen with `scontrol show nodes` (December 2026)
+Elwetritsch selects the card type through Gres (`--gres=gpu:<type>:<n>`) and routes the job to a
+partition itself: it refuses jobs that name the `gpu` partition directly, so leave `PARTITION` and
+`GPU_PARTITION` unset there. Types seen with `scontrol show nodes` (December 2026)
 include `v100` (14 nodes, 2–16 each), `a100` (2 × 2), `a30` (22 × 2), `a40`, `h100` (1 × 4),
 `b200`, `b300`, `l40s` and older RTX/Quadro cards; `a30_2` / `a30_4` are MIG slices of an A30. The jobs ask for:
 
@@ -150,7 +151,7 @@ local ones predate the herding precision fix, so the cluster must compute them a
 ```bash
 rsync -avR data/benchmark/cache/zinc250k_input.npz data/benchmark/cache/zinc250k_features.npz data/benchmark/cache/zinc250k_atompair.npz data/benchmark/cache/zinc250k_molformer.npy data/benchmark/zinc250k/parts user@cluster:chemmaps/
 # on the cluster, from chemmaps/:
-DATASET=zinc250k RANKINGS="embed_herding embed_typicality" EMBED=0 FEATURES=0 GPU_PARTITION=<gpu-partition> PARTITION=<cpu-partition> bash backend/benchmark/slurm/submit.sh
+DATASET=zinc250k RANKINGS="embed_herding embed_typicality" EMBED=0 FEATURES=0 bash backend/benchmark/slurm/submit.sh
 ```
 
 Uploading `parts/` lets the report merge the new rankings with the existing ones.
