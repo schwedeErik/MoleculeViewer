@@ -15,7 +15,7 @@
 # depth; default n/2), NO_CSV_EMBEDDING=1, BENCH=0 (map only), RANK_GPU / EMBED_GPU (default v100),
 # ARRAY_LIMIT=<k> (scoring tasks running at once; default 4, to leave the cluster to others),
 # ACCOUNT=<name>. Then fetch locally with backend/scripts/fetch_map.sh <slug>.
-set -euo pipefail
+set -Eeuo pipefail
 PRESET="${1:?usage: $0 zinc|chembl|pubchem|custom}"
 ALL_BUT_LIVE="embed_herding embed_typicality fixed tanimoto_diversity tanimoto_coverage tanimoto_herding stratified shuffled"
 # Without the Tanimoto rankings, which lose to random on ZINC 250k already and cost hours of CPU per
@@ -57,20 +57,31 @@ gres() { [ "$1" = "any" ] && echo "--gres=gpu:1" || echo "--gres=gpu:$1:1"; }
 # res <PREFIX>: --mem/--time/--cpus-per-task overrides from <PREFIX>_MEM / _TIME / _CPUS, if set.
 # The job files ask for what ZINC needs (small requests start sooner); larger sets raise them here.
 res() { local m="${1}_MEM" t="${1}_TIME" c="${1}_CPUS"; [ -n "${!m:-}" ] && echo "--mem=${!m}"; [ -n "${!t:-}" ] && echo "--time=${!t}"; [ -n "${!c:-}" ] && echo "--cpus-per-task=${!c}"; true; }
-sub() { sbatch "${BASE[@]}" "$@"; }
+SUBMITTED=()
+# If any submission fails, cancel the jobs already queued, so no half chain is left behind.
+rollback() {
+  [ "$BASHPID" = "$$" ] || return 1   # only the main shell, not the $(sbatch) subshell
+  trap - ERR
+  [ ${#SUBMITTED[@]} -gt 0 ] || return 0
+  echo "submission failed; cancelling the jobs already queued: ${SUBMITTED[*]}" >&2
+  scancel "${SUBMITTED[@]}"
+}
+trap rollback ERR
+# sub <sbatch args>: submits and leaves the job id in $JOB (not via $(…), which would lose SUBMITTED)
+sub() { JOB=$(sbatch "${BASE[@]}" "$@"); SUBMITTED+=("$JOB"); }
 
-D=$(sub $(res DOWNLOAD) benchmark/slurm/download.slurm)
-E=$(sub $(res EMBED) "$(gres "${EMBED_GPU:-v100}")" --dependency=afterok:"$D" benchmark/slurm/embed.slurm)
-K=$(sub $(res RANK) "$(gres "${RANK_GPU:-v100}")" --dependency=afterok:"$E" benchmark/slurm/rank.slurm)
-U=$(sub $(res UMAP) --dependency=afterok:"$E" benchmark/slurm/umap.slurm)
-X=$(sub $(res EXPORT) --dependency=afterok:"$K:$U" benchmark/slurm/export.slurm)
+sub $(res DOWNLOAD) benchmark/slurm/download.slurm; D=$JOB
+sub $(res EMBED) "$(gres "${EMBED_GPU:-v100}")" --dependency=afterok:"$D" benchmark/slurm/embed.slurm; E=$JOB
+sub $(res RANK) "$(gres "${RANK_GPU:-v100}")" --dependency=afterok:"$E" benchmark/slurm/rank.slurm; K=$JOB
+sub $(res UMAP) --dependency=afterok:"$E" benchmark/slurm/umap.slurm; U=$JOB
+sub $(res EXPORT) --dependency=afterok:"$K:$U" benchmark/slurm/export.slurm; X=$JOB
 echo "$SLUG from $REPO_ID [$SPLITS]"
 echo "  download $D -> embed $E (GPU) -> rank $K (GPU) + umap $U -> export $X"
 if [ "${BENCH:-1}" = "1" ]; then
   N=$(python -m benchmark --dataset "$SLUG" --list-tasks --rankings $RANKINGS | wc -l)
-  F=$(sub $(res FEATURES) --dependency=afterok:"$D" benchmark/slurm/features.slurm)
-  S=$(sub $(res SCORE) --dependency=afterok:"$F:$K:$U" --array=0-$((N - 1))%"${ARRAY_LIMIT:-4}" benchmark/slurm/score.slurm)
-  R=$(sub --dependency=afterok:"$S" benchmark/slurm/report.slurm)
+  sub $(res FEATURES) --dependency=afterok:"$D" benchmark/slurm/features.slurm; F=$JOB
+  sub $(res SCORE) --dependency=afterok:"$F:$K:$U" --array=0-$((N - 1))%"${ARRAY_LIMIT:-4}" benchmark/slurm/score.slurm; S=$JOB
+  sub --dependency=afterok:"$S" benchmark/slurm/report.slurm; R=$JOB
   echo "  features $F -> score $S ($N tasks: $RANKINGS) -> report $R"
 fi
 echo "watch with: squeue -u $USER    logs in backend/logs/    then locally: bash backend/scripts/fetch_map.sh $SLUG"
