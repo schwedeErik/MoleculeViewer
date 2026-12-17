@@ -12,6 +12,10 @@ fi
 source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate chemmaps-bench
 
+# Data outside the checkout, e.g. on scratch: home quotas are too small for 10M embeddings.
+# Set it here once (or export it before submitting): export CHEMMAPS_DATA=/path/to/scratch/chemmaps-data
+[ -f "$HOME/.chemmaps_data" ] && export CHEMMAPS_DATA="$(cat "$HOME/.chemmaps_data")"
+
 # Let NumPy/BLAS use exactly the cores Slurm gave this job.
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 export OPENBLAS_NUM_THREADS="$OMP_NUM_THREADS"

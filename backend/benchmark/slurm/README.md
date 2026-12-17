@@ -15,6 +15,15 @@ download (CPU) ─┬─> embed (GPU) ─┬─> rank (GPU, herding) ─┬─> 
                 └─> features (CPU) ───────────────────────┴─> score array (CPU) -> report
 ```
 
+**Storage first.** Embeddings and CSVs are large (PubChem: 31 GB of embeddings, ~80 GB of CSV), more
+than a 100 GB home quota holds. Put the data on scratch once; every job reads it from there:
+
+```bash
+echo /path/to/scratch/chemmaps-data > ~/.chemmaps_data   # env.sh exports it as CHEMMAPS_DATA
+```
+
+Locally, `fetch_map.sh` then needs the same folder: `CLUSTER_DATA=/path/to/scratch/chemmaps-data`.
+
 On the cluster, from the `chemmaps` checkout (after `git pull`; the first time after these jobs were
 added, also `conda env update -n chemmaps-bench -f backend/benchmark/slurm/environment.yml`):
 

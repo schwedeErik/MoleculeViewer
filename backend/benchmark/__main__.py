@@ -50,7 +50,7 @@ def tasks(rankings: list[str]) -> list[tuple[str, int]]:
 
 
 def out_dir(slug: str) -> Path:
-    return data.repo_root() / "data" / "benchmark" / slug
+    return data.data_root() / "benchmark" / slug
 
 
 def score(bundle: data.Bundle, todo: list[tuple[str, int]]) -> None:

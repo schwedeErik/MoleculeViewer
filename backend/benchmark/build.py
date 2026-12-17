@@ -46,7 +46,7 @@ EMBED_CHUNK = 2048  # molecules per embedding chunk: 2048 × 768 × 2 bytes = 3 
 
 
 def maps_dir(slug: str) -> Path:
-    return data.repo_root() / "data" / "maps" / slug
+    return data.data_root() / "maps" / slug
 
 
 def umap_path(slug: str) -> Path:
