@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=map-download
 #SBATCH --cpus-per-task=32
-#SBATCH --mem=96G
+#SBATCH --mem=64G
 #SBATCH --time=04:00:00
 #SBATCH --output=logs/%x-%j.log
 # Downloads SMILES from the Hugging Face hub, canonicalises them (RDKit), drops unparseable ones and

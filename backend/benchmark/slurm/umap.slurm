@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=map-umap
-#SBATCH --cpus-per-task=32
-#SBATCH --mem=128G
+#SBATCH --cpus-per-task=16
+#SBATCH --mem=32G
 #SBATCH --time=24:00:00
 #SBATCH --output=logs/%x-%j.log
 # Map coordinates: L2-normalised MoLFormer embeddings -> PCA 64 -> UMAP (umap-learn on CPU, or cuML
