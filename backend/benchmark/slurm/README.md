@@ -53,23 +53,25 @@ python -c "from benchmark.embeddings import MODEL, REVISION; from transformers i
 
 ### Which GPU (RPTU Elwetritsch)
 
-Elwetritsch groups its GPUs in the partition `gpu` (10-day limit) and selects the card type through
-Gres. Its batch GPUs are V100 (16 nodes, 2–4 each), A100 (2 nodes × 2) and A30 (22 nodes × 2);
-the DGX and B200 systems sit in their own partitions (`dgx`, `b200idle`). The jobs ask for:
+Elwetritsch selects the card type through Gres (`--gres=gpu:<type>:<n>`); its documented batch
+partition for GPUs is `gpu` (10-day limit). Types seen with `scontrol show nodes` (December 2026)
+include `v100` (14 nodes, 2–16 each), `a100` (2 × 2), `a30` (22 × 2), `a40`, `h100` (1 × 4),
+`b200`, `b300`, `l40s` and older RTX/Quadro cards; `a30_2` / `a30_4` are MIG slices of an A30. The jobs ask for:
 
 | Job | GPU | Why |
 |---|---|---|
 | `bench-rank` | `a100` | herding is one matrix–vector product per step, so it is bound by memory bandwidth (A100 ≈ 1.6–2 TB/s, V100 and A30 ≈ 0.9 TB/s), and the float32 matrix of a 9M-molecule dataset (28 GB) only fits a card with 40 GB or more |
 | `bench-embed`, `bench-ae` | `a30` | inference and a small MLP need neither; with 44 A30s these start sooner than on the four A100s |
 
-The site documents only the `v100` type name; `a100` and `a30` follow the same pattern but check
-them once on the login node:
+The H100 would herd faster still (80 GB, higher bandwidth), but it is a single node and the site
+does not say which partition it is in or who may use it. Check with `sinfo -N -o "%N %P %G" | grep h100`
+and, if it is open to you, submit with `RANK_GPU=h100`. To list the types again:
 
 ```bash
 scontrol show nodes | grep Gres | grep -v null | sort | uniq -c
 ```
 
-If the names differ, or the A100 queue is long, override per run: `RANK_GPU=v100`, `EMBED_GPU=v100`,
+If the A100 queue is long, override per run: `RANK_GPU=v100`, `EMBED_GPU=v100`,
 or `any` for whatever GPU is free. The GPU jobs load `nvidia/latest`, as the site asks.
 
 ## 4. Submit
