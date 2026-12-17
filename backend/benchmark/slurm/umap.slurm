@@ -4,7 +4,7 @@
 #SBATCH --mem=32G
 #SBATCH --time=06:00:00
 #SBATCH --output=logs/%x-%j.log
-# Map coordinates: L2-normalised MoLFormer embeddings -> UMAP on all 768 dimensions (over 5 GB: cuML batched, data in host memory) -> (15 neighbours, min_dist 0.1):
+# Map coordinates: L2-normalised MoLFormer embeddings -> UMAP on all 768 dimensions (too large for the GPU: cuML batched, data in host memory) -> (15 neighbours, min_dist 0.1):
 # data/benchmark/cache/$DATASET_umap.npy.
 #
 # With a GPU (submit_map.sh asks for one; UMAP_GPU=none does not): cuML from the RAPIDS environment
