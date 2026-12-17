@@ -1,0 +1,19 @@
+# Conda environment for the ranking benchmark. PyTorch (CUDA 12.4 build, runs on V100) is only
+# needed for the embedding and autoencoder stages; everything else is CPU.
+#   conda env create -f backend/benchmark/slurm/environment.yml
+name: chemmaps-bench
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - numpy>=2.0        # np.bitwise_count (fast Tanimoto on packed fingerprints)
+  - scipy
+  - scikit-learn
+  - pandas
+  - matplotlib
+  - rdkit
+  - pip
+  - pip:
+      - --extra-index-url https://download.pytorch.org/whl/cu124
+      - torch==2.6.0
+      - transformers>=4.57   # MoLFormer-XL embeddings

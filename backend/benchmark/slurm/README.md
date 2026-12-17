@@ -1,0 +1,165 @@
+# Running the ranking benchmark on a Slurm cluster
+
+The cluster needs no database: everything the benchmark reads from Postgres is
+exported locally into one file, `data/benchmark/cache/<dataset>_input.npz`.
+
+## 1. Locally: export the input file
+
+From `webAPP/backend/`, with the database running:
+
+```bash
+.venv/bin/python -m benchmark --dataset chembl13m --stage prepare
+```
+
+## 2. Code and input on the cluster
+
+**Code** comes from the `cluster` branch, which holds only what the benchmark needs
+(`backend/benchmark/`, the three ranking modules in `backend/app/services/`, `.gitignore`).
+Locally, after committing, refresh and push it:
+
+```bash
+bash backend/benchmark/slurm/update_cluster_branch.sh   # from HEAD; pass a ref to use another
+git push origin cluster
+```
+
+On the cluster, the first time and then on every update:
+
+```bash
+git clone -b cluster --single-branch git@github.com:schwedeErik/MoleculeViewer.git chemmaps
+cd chemmaps && git pull
+```
+
+**Data** is not in git; copy it from `webAPP/` (replace `user@cluster`):
+
+```bash
+rsync -avR data/benchmark/cache/chembl13m_input.npz user@cluster:chemmaps/
+```
+
+If the MoLFormer embeddings already exist locally (`data/benchmark/cache/<dataset>_molformer.npy`),
+add that file too and submit with `EMBED=0` to skip the embedding job.
+
+## 3. On the cluster: environment (once)
+
+```bash
+cd chemmaps
+conda env create -f backend/benchmark/slurm/environment.yml
+```
+
+If your cluster loads conda through a module, add that line to
+`backend/benchmark/slurm/env.sh`. Check `sinfo` for partition names.
+
+The environment includes PyTorch 2.6 built for CUDA 12.4 (supports the V100). It needs an
+NVIDIA driver of version 525 or newer on the GPU nodes; check on a GPU node with:
+
+```bash
+srun --gres=gpu:a100:1 --partition=gpu nvidia-smi
+```
+
+### MoLFormer weights
+
+The embedding job downloads MoLFormer-XL (about 180 MB, Apache-2.0) from the Hugging Face hub,
+pinned to one revision. If the GPU nodes have no internet, fetch it once on a login node — the
+cache is shared through `$HOME`:
+
+```bash
+python -c "from benchmark.embeddings import MODEL, REVISION; from transformers import AutoModel, AutoTokenizer; AutoTokenizer.from_pretrained(MODEL, revision=REVISION, trust_remote_code=True); AutoModel.from_pretrained(MODEL, revision=REVISION, trust_remote_code=True)"
+```
+
+`trust_remote_code=True` runs the model's own code from that pinned revision.
+
+### Which GPU (RPTU Elwetritsch)
+
+Elwetritsch selects the card type through Gres (`--gres=gpu:<type>:<n>`); its documented batch
+partition for GPUs is `gpu` (10-day limit). Types seen with `scontrol show nodes` (December 2026)
+include `v100` (14 nodes, 2–16 each), `a100` (2 × 2), `a30` (22 × 2), `a40`, `h100` (1 × 4),
+`b200`, `b300`, `l40s` and older RTX/Quadro cards; `a30_2` / `a30_4` are MIG slices of an A30. The jobs ask for:
+
+| Job | GPU | Why |
+|---|---|---|
+| `bench-rank` | `a100` | herding is one matrix–vector product per step, so it is bound by memory bandwidth (A100 ≈ 1.6–2 TB/s, V100 and A30 ≈ 0.9 TB/s), and the float32 matrix of a 9M-molecule dataset (28 GB) only fits a card with 40 GB or more |
+| `bench-embed`, `bench-ae` | `a30` | inference and a small MLP need neither; with 44 A30s these start sooner than on the four A100s |
+
+The H100 node (`gpu027`, 4 × H100) would herd faster still, but it belongs to the `bio-csb` group
+and is open to others only through the `gpuidle` / `idle` partitions, where a job can presumably be
+preempted when the owners need the node. Herding saves nothing until it finishes, so a preempted
+job starts over. Check the policy with `scontrol show partition gpuidle | grep -i preempt`; to try it
+for the herding job only:
+
+```bash
+DATASET=chembl13m RANK_GPU=h100 RANK_PARTITION=gpuidle bash backend/benchmark/slurm/submit.sh
+```
+
+To list the GPU types again:
+
+```bash
+scontrol show nodes | grep Gres | grep -v null | sort | uniq -c
+```
+
+If the A100 queue is long, override per run: `RANK_GPU=v100`, `EMBED_GPU=v100`,
+or `any` for whatever GPU is free. The GPU jobs load `nvidia/latest`, as the site asks.
+
+## 4. Submit
+
+```bash
+DATASET=chembl13m PARTITION=<cpu-partition> GPU_PARTITION=<gpu-partition> bash backend/benchmark/slurm/submit.sh
+```
+
+This submits chained jobs. The features job runs in parallel with the GPU chain
+(embedding, then the embedding orders); scoring waits for both:
+
+```
+features (CPU) ─────────────────────────────┐
+embed (GPU) -> rank (GPU, embedding orders) ─┴─> scoring array (CPU) -> [ae (GPU)] -> report
+```
+
+
+| Job | Resources | What it does |
+|---|---|---|
+| `bench-features` | 32 cores, 64 GB, ≤ 2 h | ECFP4, atom pairs, scaffolds, properties (cached) |
+| `bench-embed` | 1 GPU, 8 cores, 64 GB, ≤ 4 h | MoLFormer-XL embeddings, one 768-d vector per molecule |
+| `bench-rank` (when an `embed_*` ranking is selected) | 1 GPU, 4 cores, 48 GB, ≤ 8 h | whole-dataset kernel herding and typicality on the embeddings; herding 1.4M molecules takes about one to two hours on a V100 |
+| `bench-score` array, one task per (ranking, seed) | 8 cores, 48 GB, ≤ 6 h each | computes the order and scores it |
+| `bench-ae` (only with `AE=1`) | 1 GPU, 8 cores, 48 GB, ≤ 8 h | autoencoder trained on each top k, scored on reconstructing the whole dataset |
+| `bench-report` | 2 cores, 16 GB | merges all parts into the report |
+
+The scoring array runs on CPU nodes, so it never computes an `embed_*` order itself: above
+50,000 molecules it stops with an error if the order is not cached (`ALLOW_CPU_RANK=1`
+overrides that). If `bench-rank` hits its time limit, resubmit it; orders already cached are
+skipped.
+
+Options: `ACCOUNT=<name>`, and `RANKINGS="tanimoto_coverage shuffled"` to
+score only some rankings (the report merges them with parts already present),
+`EMBED=0` to skip the embedding job (the embeddings must then be uploaded), `FEATURES=0` to skip
+the features job (features already cached),
+and `AE=1` to add the autoencoder job. It is off by default because its sanity check showed it is too insensitive to separate real rankings (see `benchmark/autoencoder.py`). If `bench-ae` hits its time limit, resubmit only it
+(finished parts are skipped) and then the report:
+
+```bash
+cd backend && sbatch --export=ALL,DATASET=chembl13m --gres=gpu:a30:1 benchmark/slurm/ae.slurm
+```
+Watch with `squeue -u $USER`; logs go to `backend/logs/`.
+
+### Example: add the embedding rankings to ZINC 250k
+
+The fingerprint rankings are already scored and the embeddings were computed locally, so upload
+the input, the cached features and the embeddings (code: `git pull` on the `cluster` branch), and
+run only the GPU orders and two scoring tasks. Do not upload the cached `*_order_embed_*.npy`: the
+local ones predate the herding precision fix, so the cluster must compute them anew.
+
+```bash
+rsync -avR data/benchmark/cache/zinc250k_input.npz data/benchmark/cache/zinc250k_features.npz data/benchmark/cache/zinc250k_atompair.npz data/benchmark/cache/zinc250k_molformer.npy data/benchmark/zinc250k/parts user@cluster:chemmaps/
+# on the cluster, from chemmaps/:
+DATASET=zinc250k RANKINGS="embed_herding embed_typicality" EMBED=0 FEATURES=0 GPU_PARTITION=<gpu-partition> PARTITION=<cpu-partition> bash backend/benchmark/slurm/submit.sh
+```
+
+Uploading `parts/` lets the report merge the new rankings with the existing ones.
+
+## 5. Fetch the results
+
+From `webAPP/` locally:
+
+```bash
+rsync -av user@cluster:chemmaps/data/benchmark/chembl13m/ data/benchmark/chembl13m/
+```
+
+The report is `data/benchmark/chembl13m/report.md`.

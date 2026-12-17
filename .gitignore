@@ -1,0 +1,73 @@
+# ---- OS / Editor ----
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.pyd
+*.so
+.Python
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Virtualenvs
+.venv/
+venv/
+ENV/
+env/
+
+# ---- Node / Frontend ----
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+# Tiles for the static build are copied here locally; only the static-gh-pages branch commits them
+frontend/public/deepscatter/
+*.tsbuildinfo
+
+# ---- Logs ----
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ---- Docker / DB ----
+# (Named volumes aren't in repo, but keep local db dirs ignored if created)
+db_data/
+postgres-data/
+
+# ---- Env files / secrets ----
+.env
+.env.*
+
+# ---- Large data / embedding artifacts ----
+*.csv
+# ...but keep the small evaluation result tables used in the thesis
+!data/eval_rq1/*.csv
+!data/eval_rq1_large/*.csv
+!data/eval_rq2/*.csv
+!data/benchmark/*/*.csv
+*.npz
+*.npy
+data/tile_cache/
+data/deepscatter/
+data/eval_rq1/cache/
+data/benchmark/cache/
+data/benchmark/*_sub*/
+
+
+# ---- Uploaded datasets (backend import jobs) ----
+data/uploads/
+data/benchmark/*/parts/
