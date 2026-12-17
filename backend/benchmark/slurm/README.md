@@ -99,7 +99,7 @@ To list the GPU types again:
 scontrol show nodes | grep Gres | grep -v null | sort | uniq -c
 ```
 
-Override per run with `RANK_GPU=<type>` / `EMBED_GPU=<type>`, or `any` for whatever GPU is free. The GPU jobs load `nvidia/latest`, as the site asks.
+Override per run with `RANK_GPU=<type>` / `EMBED_GPU=<type>`, or `any` for whatever GPU is free.
 
 ## 4. Submit
 
