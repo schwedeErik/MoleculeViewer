@@ -10,6 +10,7 @@
 #           (embeddings already uploaded), FEATURES=0 to skip the features job (features already
 #           cached), AE=1 to add the autoencoder measure (GPU; off by default, see benchmark/autoencoder.py).
 #           The GPU rank job is submitted whenever an embed_* ranking is selected.
+#           ARRAY_LIMIT=<k> caps how many scoring tasks run at once (default 4).
 #           RANK_GPU=v100 (herding) and EMBED_GPU=v100 (embedding, autoencoder) pick
 #           the GPU type per job; set either to "any" to accept whatever GPU is free (see README).
 #           RANK_PARTITION=<name> sends only the herding job to another partition (e.g. gpuidle for the H100).
@@ -66,7 +67,7 @@ if [ -n "$GPU_RANKINGS" ]; then
 fi
 DEP_OPT=()
 [ ${#DEPS[@]} -gt 0 ] && DEP_OPT=(--dependency="$(IFS=,; echo "${DEPS[*]}")")
-S=$(sbatch "${OPTS[@]}" ${DEP_OPT[@]+"${DEP_OPT[@]}"} --array=0-$((N - 1)) benchmark/slurm/score.slurm)
+S=$(sbatch "${OPTS[@]}" ${DEP_OPT[@]+"${DEP_OPT[@]}"} --array=0-$((N - 1))%"${ARRAY_LIMIT:-4}" benchmark/slurm/score.slurm)
 if [ "${AE:-0}" = "1" ]; then
   A=$(sbatch "${GOPTS_BASE[@]}" "$EMBED_GRES" --dependency=afterok:"$S" benchmark/slurm/ae.slurm)
   R=$(sbatch "${OPTS[@]}" --dependency=afterok:"$A" benchmark/slurm/report.slurm)

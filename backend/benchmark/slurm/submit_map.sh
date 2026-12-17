@@ -13,10 +13,14 @@
 #   REPO_ID=<hf-dataset> COLUMN=smiles SPLITS="train" LIMIT=0 SLUG=my_mf NAME="My map" bash … custom
 # Further: RANKINGS="…" (benchmark rankings; 'live' never applies here), HERD_PICKS=<n> (herding
 # depth; default n/2), NO_CSV_EMBEDDING=1, BENCH=0 (map only), RANK_GPU / EMBED_GPU (default v100),
+# ARRAY_LIMIT=<k> (scoring tasks running at once; default 4, to leave the cluster to others),
 # ACCOUNT=<name>. Then fetch locally with backend/scripts/fetch_map.sh <slug>.
 set -euo pipefail
 PRESET="${1:?usage: $0 zinc|chembl|pubchem|custom}"
 ALL_BUT_LIVE="embed_herding embed_typicality fixed tanimoto_diversity tanimoto_coverage tanimoto_herding stratified shuffled"
+# Without the Tanimoto rankings, which lose to random on ZINC 250k already and cost hours of CPU per
+# ranking on larger sets. Shared cluster: only what the comparison needs.
+CORE="embed_herding embed_typicality fixed stratified shuffled"
 
 case "$PRESET" in
   zinc)
@@ -25,15 +29,14 @@ case "$PRESET" in
   chembl)
     # Randomised SMILES: several rows per molecule; download canonicalises and keeps one each.
     : "${REPO_ID:=fabikru/chembl-2025-randomized-smiles-cleaned-explicit-hs}" "${SPLITS:=train test}"
-    : "${SLUG:=chembl_mf}" "${NAME:=ChEMBL (MoLFormer)}" "${RANKINGS:=$ALL_BUT_LIVE}"
+    : "${SLUG:=chembl_mf}" "${NAME:=ChEMBL (MoLFormer)}" "${RANKINGS:=$CORE}"
     : "${SCORE_MEM:=96G}" "${SCORE_TIME:=24:00:00}" ;;
   pubchem)
     : "${REPO_ID:=sagawa/pubchem-10m-canonicalized}" "${SPLITS:=train validation}"
     : "${SLUG:=pubchem10m_mf}" "${NAME:=PubChem 10M (MoLFormer)}"
     # 1M herded picks (~5-6 h on a V100 in half precision); the rest follows in random order.
     : "${HERD_PICKS:=1000000}"
-    # Tanimoto rankings are left out: their cell searches on 10M would take days per ranking.
-    : "${RANKINGS:=embed_herding embed_typicality fixed stratified shuffled}"
+    : "${RANKINGS:=$CORE}"
     : "${EMBED_TIME:=12:00:00}" "${EMBED_MEM:=96G}" "${RANK_TIME:=24:00:00}" "${RANK_MEM:=96G}"
     : "${UMAP_MEM:=256G}" "${UMAP_TIME:=48:00:00}" "${EXPORT_MEM:=192G}" "${EXPORT_TIME:=24:00:00}"
     : "${FEATURES_MEM:=192G}" "${FEATURES_TIME:=08:00:00}" "${SCORE_MEM:=192G}" "${SCORE_TIME:=48:00:00}" ;;
@@ -64,7 +67,7 @@ echo "  download $D -> embed $E (GPU) -> rank $K (GPU) + umap $U -> export $X"
 if [ "${BENCH:-1}" = "1" ]; then
   N=$(python -m benchmark --dataset "$SLUG" --list-tasks --rankings $RANKINGS | wc -l)
   F=$(sub $(res FEATURES) --dependency=afterok:"$D" benchmark/slurm/features.slurm)
-  S=$(sub $(res SCORE) --dependency=afterok:"$F:$K:$U" --array=0-$((N - 1)) benchmark/slurm/score.slurm)
+  S=$(sub $(res SCORE) --dependency=afterok:"$F:$K:$U" --array=0-$((N - 1))%"${ARRAY_LIMIT:-4}" benchmark/slurm/score.slurm)
   R=$(sub --dependency=afterok:"$S" benchmark/slurm/report.slurm)
   echo "  features $F -> score $S ($N tasks: $RANKINGS) -> report $R"
 fi
