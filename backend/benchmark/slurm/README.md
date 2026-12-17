@@ -63,9 +63,17 @@ include `v100` (14 nodes, 2–16 each), `a100` (2 × 2), `a30` (22 × 2), `a40`,
 | `bench-rank` | `a100` | herding is one matrix–vector product per step, so it is bound by memory bandwidth (A100 ≈ 1.6–2 TB/s, V100 and A30 ≈ 0.9 TB/s), and the float32 matrix of a 9M-molecule dataset (28 GB) only fits a card with 40 GB or more |
 | `bench-embed`, `bench-ae` | `a30` | inference and a small MLP need neither; with 44 A30s these start sooner than on the four A100s |
 
-The H100 would herd faster still (80 GB, higher bandwidth), but it is a single node and the site
-does not say which partition it is in or who may use it. Check with `sinfo -N -o "%N %P %G" | grep h100`
-and, if it is open to you, submit with `RANK_GPU=h100`. To list the types again:
+The H100 node (`gpu027`, 4 × H100) would herd faster still, but it belongs to the `bio-csb` group
+and is open to others only through the `gpuidle` / `idle` partitions, where a job can presumably be
+preempted when the owners need the node. Herding saves nothing until it finishes, so a preempted
+job starts over. Check the policy with `scontrol show partition gpuidle | grep -i preempt`; to try it
+for the herding job only:
+
+```bash
+DATASET=chembl13m RANK_GPU=h100 RANK_PARTITION=gpuidle bash backend/benchmark/slurm/submit.sh
+```
+
+To list the GPU types again:
 
 ```bash
 scontrol show nodes | grep Gres | grep -v null | sort | uniq -c

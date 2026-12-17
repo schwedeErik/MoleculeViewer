@@ -12,6 +12,7 @@
 #           The GPU rank job is submitted whenever an embed_* ranking is selected.
 #           RANK_GPU=a100 (herding, bandwidth-bound) and EMBED_GPU=a30 (embedding, autoencoder) pick
 #           the GPU type per job; set either to "any" to accept whatever GPU is free (see README).
+#           RANK_PARTITION=<name> sends only the herding job to another partition (e.g. gpuidle for the H100).
 set -euo pipefail
 : "${DATASET:?set DATASET, e.g. DATASET=chembl13m}"
 
@@ -57,7 +58,9 @@ if [ -n "$GPU_RANKINGS" ]; then
     echo "EMBED=0 but ../data/benchmark/cache/${DATASET}_molformer.npy is missing — upload it or drop EMBED=0" >&2
     exit 1
   fi
-  K=$(sbatch "${GOPTS_BASE[@]}" "$RANK_GRES" ${RANK_DEP[@]+"${RANK_DEP[@]}"} benchmark/slurm/rank.slurm)
+  RANK_OPTS=()
+  [ -n "${RANK_PARTITION:-}" ] && RANK_OPTS=(--partition="$RANK_PARTITION")   # later --partition wins
+  K=$(sbatch "${GOPTS_BASE[@]}" ${RANK_OPTS[@]+"${RANK_OPTS[@]}"} "$RANK_GRES" ${RANK_DEP[@]+"${RANK_DEP[@]}"} benchmark/slurm/rank.slurm)
   DEPS+=("afterok:$K")
   echo "GPU orders $K ($(echo $GPU_RANKINGS))"
 fi
