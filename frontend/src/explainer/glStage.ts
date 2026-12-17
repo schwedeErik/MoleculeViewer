@@ -275,7 +275,10 @@ void main() {
   gl_Position = vec4(screen.x / u_res.x * 2.0 - 1.0, 1.0 - screen.y / u_res.y * 2.0, depth, 1.0);
   float px = max(size * u_dpr, 1.0);
   gl_PointSize = px;
-  v_soft = px > 3.0 ? 1.0 : 0.0;
+  // Soft round edges only for points that are big on screen (in CSS pixels),
+  // so a point looks the same on a 2x laptop (where this is the old 3 px
+  // threshold) and on a 3x phone.
+  v_soft = size > 1.5 ? 1.0 : 0.0;
   v_color = vec4(mix(ink, palette(mix(u_tone.x, u_tone.y, a_tone)), t), alpha * gain);
 }`;
 
