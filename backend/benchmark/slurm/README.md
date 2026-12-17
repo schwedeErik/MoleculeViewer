@@ -42,6 +42,7 @@ add that file too and submit with `EMBED=0` to skip the embedding job.
 
 ```bash
 cd chemmaps
+module load miniforge3/latest   # Elwetritsch; env.sh does this for the jobs
 conda env create -f backend/benchmark/slurm/environment.yml
 ```
 
