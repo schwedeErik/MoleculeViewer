@@ -219,7 +219,11 @@ function scrollParent(el: HTMLElement): HTMLElement | null {
  * fit above the text instead of running under it.
  */
 function layoutFor(w: number, h: number, prep: Prepared, captionTop: number): Layout {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  // Full density up to 3x (phones are mostly 3x; a 2x canvas stretched to 3x
+  // looks soft), but never more than ~9.5M device pixels, so a big monitor
+  // doesn't render far more than it shows.
+  const device = Math.min(window.devicePixelRatio || 1, 3);
+  const dpr = Math.min(device, Math.sqrt(9.5e6 / Math.max(1, w * h)));
   const bw = prep.bounds.x1 - prep.bounds.x0;
   const bh = prep.bounds.y1 - prep.bounds.y0;
   const top = 64; // under the sticky page bar
