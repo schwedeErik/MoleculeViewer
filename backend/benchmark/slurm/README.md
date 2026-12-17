@@ -1,5 +1,54 @@
 # Running the ranking benchmark on a Slurm cluster
 
+There are two entry points:
+
+- **`submit_map.sh`** builds a whole map from a Hugging Face SMILES set — download, MoLFormer
+  embeddings, herding ranks, UMAP, CSV, compact Deepscatter tiles with SMILES and embedding stores —
+  and benchmarks its rankings. No database anywhere. See [Building maps](#building-maps) below.
+- **`submit.sh`** benchmarks a dataset exported from your Postgres (sections 1–5).
+
+## Building maps
+
+```
+download (CPU) ─┬─> embed (GPU) ─┬─> rank (GPU, herding) ─┬─> export (CPU: CSV, tiles, stores)
+                │                └─> umap (CPU) ──────────┤
+                └─> features (CPU) ───────────────────────┴─> score array (CPU) -> report
+```
+
+On the cluster, from the `chemmaps` checkout (after `git pull`; the first time after these jobs were
+added, also `conda env update -n chemmaps-bench -f backend/benchmark/slurm/environment.yml`):
+
+```bash
+bash backend/benchmark/slurm/submit_map.sh zinc      # edmanft/zinc250k            -> zinc250k_mf
+bash backend/benchmark/slurm/submit_map.sh chembl    # fabikru/chembl-2025-…       -> chembl_mf
+bash backend/benchmark/slurm/submit_map.sh pubchem   # sagawa/pubchem-10m-…, 10M   -> pubchem10m_mf
+```
+
+The Hugging Face source is a setting of the job: `REPO_ID`, `COLUMN`, `SPLITS`, `LIMIT` override
+the preset, and `custom` builds any other set (`REPO_ID=… SLUG=… NAME=… … submit_map.sh custom`).
+
+| Stage | What it does |
+|---|---|
+| download | downloads the SMILES, canonicalises them with RDKit, drops unparseable ones and duplicates (the log reports both), computes MACCS keys |
+| embed | MoLFormer-XL, one 768-d vector per molecule, written straight to disk |
+| rank | whole-dataset kernel herding: rank 1 = most representative. Herds n/2 picks, the rest follows randomly; PubChem herds 1M (`HERD_PICKS`), in half precision on the V100 |
+| umap | L2-normalised embeddings → PCA 64 → UMAP (15 neighbours, min_dist 0.1); umap-learn on CPU, cuML if installed |
+| export | `data/maps/<slug>/csv/<slug>.csv` (smiles, rank, lng, lat, embedding) and `data/maps/<slug>/app/`: compact tiles (`ranked/`, `shuffled/`), SMILES store, embedding store (float16 by rank), `dataset.json` |
+| features, score, report | the benchmark on the same data; every ranking except `live`, which only exists for database exports. PubChem leaves out the Tanimoto rankings, whose cell searches would take days at 10M |
+
+`BENCH=0` builds the map only; `NO_CSV_EMBEDDING=1` writes the CSV without embeddings (PubChem's
+CSV with them is roughly 80 GB — check your quota with `quota -s` first).
+
+**Locally**, fetch and import (one password prompt; downloads only `app/` and the report):
+
+```bash
+bash backend/scripts/fetch_map.sh zinc250k_mf chembl_mf pubchem10m_mf
+```
+
+The maps appear in the app as datasets of their own (restart the backend once after updating it,
+so it serves the SMILES and embedding stores). Sizes to expect for `app/`: ZINC ~0.5 GB, ChEMBL
+~3 GB, PubChem ~17 GB (most of it the embedding store).
+
 The cluster needs no database: everything the benchmark reads from Postgres is
 exported locally into one file, `data/benchmark/cache/<dataset>_input.npz`.
 

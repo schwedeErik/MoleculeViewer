@@ -12,8 +12,12 @@ dependencies:
   - pandas
   - matplotlib
   - rdkit
+  - pyarrow           # Deepscatter tiles (feather)
+  - umap-learn        # map coordinates (stage umap)
+  - datasets          # Hugging Face download (stage download)
   - pip
   - pip:
       - --extra-index-url https://download.pytorch.org/whl/cu124
       - torch==2.6.0
       - transformers>=4.57   # MoLFormer-XL embeddings
+      - quadfeather          # Deepscatter tile trees (stage export)

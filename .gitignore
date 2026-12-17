@@ -65,6 +65,7 @@ data/tile_cache/
 data/deepscatter/
 data/eval_rq1/cache/
 data/benchmark/cache/
+data/maps/
 data/benchmark/*_sub*/
 
 

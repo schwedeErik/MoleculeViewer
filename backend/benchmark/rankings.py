@@ -66,6 +66,8 @@ def _gpu_cached(bundle: Bundle, key: str, compute: Callable[[], np.ndarray]) -> 
 
 def live(bundle: Bundle, seed: int) -> np.ndarray:
     """The rank deployed on chemmaps.de (hierarchical FPS, closest-to-centroid within clusters)."""
+    if bundle.live_rank is None:
+        raise ValueError(f"{bundle.slug} has no live ranks (not exported from the database); leave out 'live'")
     return np.argsort(bundle.live_rank, kind="stable")
 
 
@@ -110,7 +112,11 @@ def embed_herding(bundle, seed: int) -> np.ndarray:
         "order_embed_herding",
         # The k ladder never goes past n // 2, so herding further would not be scored;
         # the remainder is ordered randomly (see embedding_ranking.herding_order).
-        lambda: herding_order(load_embeddings(bundle.slug, bundle.smiles), max_picks=bundle.n // 2 + 1),
+        # HERD_PICKS caps it further for very large sets (PubChem: 1M picks instead of 5M).
+        lambda: herding_order(
+            load_embeddings(bundle.slug, bundle.smiles),
+            max_picks=min(bundle.n // 2 + 1, int(os.environ.get("HERD_PICKS") or bundle.n)),
+        ),
     )
 
 

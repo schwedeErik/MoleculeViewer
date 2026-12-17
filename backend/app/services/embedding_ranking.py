@@ -52,14 +52,20 @@ def _torch_device(device: str | None):
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
-def _prepare(embeddings: np.ndarray, device, *, half: bool = True):
-    """Row-normalised embeddings on the device (cosine kernel); half precision on a GPU if ``half``."""
+def _prepare(embeddings: np.ndarray, device, *, half: bool = True, chunk: int = 1 << 18):
+    """Row-normalised embeddings on the device (cosine kernel); half precision on a GPU if ``half``.
+
+    Filled chunk by chunk, so the host never holds more than one float32 chunk: ``embeddings`` may
+    be a memory-mapped file larger than RAM (10M × 768 float32 is 31 GB).
+    """
     import torch
 
-    X = torch.from_numpy(np.ascontiguousarray(embeddings, dtype=np.float32))
-    X = torch.nn.functional.normalize(X, dim=1)
-    X = X.to(device)
-    return X.half() if half and device.type == "cuda" else X
+    dtype = torch.float16 if half and device.type == "cuda" else torch.float32
+    X = torch.empty(embeddings.shape, dtype=dtype, device=device)
+    for a in range(0, len(embeddings), chunk):
+        part = torch.from_numpy(np.array(embeddings[a : a + chunk], dtype=np.float32))  # a writable copy
+        X[a : a + chunk] = torch.nn.functional.normalize(part, dim=1).to(device=device, dtype=dtype)
+    return X
 
 
 def herding_order(
@@ -136,7 +142,7 @@ def typicality_order(embeddings: np.ndarray, *, device: str | None = None, chunk
     for pass_ in (0, 1):
         acc = 0
         for a in range(0, len(embeddings), chunk):
-            X = _prepare(embeddings[a : a + chunk], dev, half=False)
+            X = _prepare(embeddings[a : a + chunk], dev, half=False, chunk=chunk)
             if pass_ == 0:
                 acc = acc + X.sum(dim=0)
             else:

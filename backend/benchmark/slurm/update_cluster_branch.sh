@@ -19,6 +19,10 @@ PATHS=(
   backend/app/services/smiles_ranking.py
   backend/app/services/tanimoto_ranking.py
   backend/app/services/embedding_ranking.py
+  backend/app/services/deepscatter_tiles.py
+  backend/scripts/__init__.py
+  backend/scripts/build_deepscatter_tiles.py
+  backend/scripts/compact_deepscatter_tiles.py
   backend/benchmark
 )
 
