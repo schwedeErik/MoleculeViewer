@@ -219,6 +219,24 @@ DATASET=zinc250k RANKINGS="embed_herding embed_typicality" EMBED=0 FEATURES=0 ba
 
 Uploading `parts/` lets the report merge the new rankings with the existing ones.
 
+### Pilot: merged neighbour graph
+
+Stage 1 of the reference-map pilot (`docs/reference_map_proposal_2026-12.md`, section 5): on a
+random subsample, UMAP on MoLFormer, on ECFP and on their merged neighbour graph, scored with
+checks no map is trained on, ending in a go/no-go line. CPU only; needs the dataset's features and
+embeddings, which every map built with `submit_map.sh` has.
+
+```bash
+cd backend && DATASET=chembl_mf sbatch benchmark/slurm/pilot.slurm
+```
+
+| Job | Resources | What it does |
+|---|---|---|
+| `pilot-merged-graph` | 16 cores, 64 GB, ≤ 8 h | 200k molecules, 20k scored, 3 repeats of each fit (`N`, `QUERIES`, `REPEATS` to change) |
+
+The report is `data/benchmark/<slug>/pilot_merged_graph.md` (fetch it as in section 5); every
+fit's coordinates go to `data/benchmark/cache/<slug>_pilot_merged.npz`.
+
 ## 5. Fetch the results
 
 From `webAPP/` locally:
