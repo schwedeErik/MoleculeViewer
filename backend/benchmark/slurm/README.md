@@ -234,6 +234,7 @@ cd backend && DATASET=chembl_mf sbatch benchmark/slurm/pilot.slurm
 |---|---|---|
 | `pilot-merged-graph` | 16 cores, 64 GB, ≤ 8 h | 200k molecules, 20k scored, 3 repeats of each fit (`N`, `QUERIES`, `REPEATS` to change) |
 | `pilot-encoder` | 1 GPU, 16 cores, 64 GB, ≤ 8 h | stages 2 and 3: the same 200k with 20k held out; umap-learn, an encoder and a regress network per graph (`GRAPHS`, `KINDS`) and input (`INPUTS`), `REPEATS` networks each, `STEPS` / `REGRESS_STEPS` training steps |
+| `pilot-placement` | array of 6 × (1 GPU, 16 cores, 96 GB, ≤ 8 h) | stage 3b: 2 set-ups × reference sizes 50k / 180k / 1M from a 1.1M subsample; 3 regularisation variants × `REPEATS` encoders each, early-stopped; random and scaffold-split placement against `UMAP.transform` and interpolation |
 
 The reports are `data/benchmark/<slug>/pilot_merged_graph.md` and `pilot_encoder.md` (fetch them
 as in section 5); coordinates go to `data/benchmark/cache/<slug>_pilot_merged.npz` and
@@ -241,6 +242,14 @@ as in section 5); coordinates go to `data/benchmark/cache/<slug>_pilot_merged.np
 
 ```bash
 cd backend && DATASET=chembl_mf sbatch benchmark/slurm/pilot_encoder.slurm
+```
+
+Stage 3b writes one report per array task to `data/benchmark/<slug>/pilot_placement/` and needs a
+merge once all six are done (seconds, no GPU; on a login node or locally after fetching the folder):
+
+```bash
+cd backend && DATASET=chembl_mf sbatch benchmark/slurm/pilot_placement.slurm
+python -m benchmark.pilot_placement --dataset chembl_mf --summarise
 ```
 
 ## 5. Fetch the results
