@@ -235,6 +235,7 @@ cd backend && DATASET=chembl_mf sbatch benchmark/slurm/pilot.slurm
 | `pilot-merged-graph` | 16 cores, 64 GB, ≤ 8 h | 200k molecules, 20k scored, 3 repeats of each fit (`N`, `QUERIES`, `REPEATS` to change) |
 | `pilot-encoder` | 1 GPU, 16 cores, 64 GB, ≤ 8 h | stages 2 and 3: the same 200k with 20k held out; umap-learn, an encoder and a regress network per graph (`GRAPHS`, `KINDS`) and input (`INPUTS`), `REPEATS` networks each, `STEPS` / `REGRESS_STEPS` training steps |
 | `pilot-placement` | array of 6 × (1 GPU, 16 cores, 96 GB, ≤ 8 h) | stage 3b: 2 set-ups × reference sizes 50k / 180k / 1M from a 1.1M subsample; 3 regularisation variants × `REPEATS` encoders each, early-stopped; random and scaffold-split placement against `UMAP.transform` and interpolation |
+| `pilot-snap-graph`, then `pilot-snap-mlp` / `pilot-snap-resmlp` | 4 × (16 cores, 96 GB, ≤ 12 h), then 2 × 4 × (1 GPU, 16 cores, 96 GB, ≤ 24 h) | stage 3c: umap-learn graphs for 2 set-ups × 180k / 1M, cached; then each architecture trained for umap-learn's 200 epochs (`EPOCHS`), plain and reg+aug, scored alone, snapped to the most similar molecule within the region it picks, and against server placement |
 
 The reports are `data/benchmark/<slug>/pilot_merged_graph.md` and `pilot_encoder.md` (fetch them
 as in section 5); coordinates go to `data/benchmark/cache/<slug>_pilot_merged.npz` and
@@ -250,6 +251,14 @@ merge once all six are done (seconds, no GPU; on a login node or locally after f
 ```bash
 cd backend && DATASET=chembl_mf sbatch benchmark/slurm/pilot_placement.slurm
 python -m benchmark.pilot_placement --dataset chembl_mf --summarise
+```
+
+Stage 3c has two halves. `submit_snap.sh` submits the graph array and both training arrays; each
+training task waits only for its own graph (`aftercorr`). Merge when all eight training tasks are done:
+
+```bash
+cd backend && DATASET=chembl_mf bash benchmark/slurm/submit_snap.sh
+python -m benchmark.pilot_snap --dataset chembl_mf --summarise
 ```
 
 ## 5. Fetch the results
