@@ -87,11 +87,32 @@ NOVELTY = ("local_vs_global", "local_vs_error", "global_vs_error", "error_ratio_
 # ---------------------------------------------------------------- exact neighbours on the GPU
 
 
-def knn_torch(queries, reference, kind, k, self_col, device, q_chunk=2048, r_block=1 << 18):
+def _r_block(reference, kind, q_chunk, device, requested):
+    """``requested``, reduced only if it would not fit a quarter of the free GPU memory.
+
+    Per block the loop holds a float copy of the block (only when the bits are uint8; a float32
+    reference slice is a view), the similarity matrix, and for Tanimoto its denominator: with the
+    default 65,536 and 2,048 queries that is about 1.6 GB, which fits the cluster's 16 GB V100s as
+    well as its 32 GB ones. The default is deliberately fixed rather than scaled to the card,
+    because the block size decides which equally-similar neighbours win a tie (about 0.8% of them
+    on real fingerprints), and results should not depend on which GPU a task lands on.
+    """
+    import torch
+
+    if device == "cpu" or not torch.cuda.is_available():
+        return requested
+    cast = reference.shape[1] * 4 if reference.dtype == torch.uint8 else 0
+    per_row = cast + (8 if kind == "tanimoto" else 4) * q_chunk
+    free = torch.cuda.mem_get_info()[0]
+    return int(max(4096, min(requested, int(free * 0.25) // max(per_row, 1))))
+
+
+def knn_torch(queries, reference, kind, k, self_col, device, q_chunk=2048, r_block=1 << 16):
     """k most similar reference rows per query (self excluded), as positions in ``reference``.
 
     ``queries`` is a numpy array; ``reference`` a tensor on ``device``: uint8 bits for ``tanimoto``,
-    float32 unit rows for ``cosine``. Blocks over both, so memory stays a few GB at 1M references.
+    float32 unit rows for ``cosine``. Blocks over both; the reference block is sized to the free
+    GPU memory, and the Tanimoto arithmetic is done in place, so the peak stays well under it.
     """
     import torch
 
@@ -99,17 +120,23 @@ def knn_torch(queries, reference, kind, k, self_col, device, q_chunk=2048, r_blo
     out_i = np.empty((n_q, k), np.int64)
     out_s = np.empty((n_q, k), np.float32)
     r_count = reference.sum(1, dtype=torch.float32) if kind == "tanimoto" else None
+    block = _r_block(reference, kind, q_chunk, device, r_block)
+    if block < min(r_block, n_r):
+        print(f"      {kind} over {n_r:,} references in blocks of {block:,} (free GPU memory)", flush=True)
     for a in range(0, n_q, q_chunk):
         b = min(a + q_chunk, n_q)
         Q = torch.as_tensor(queries[a:b], device=device).float()
         q_count = Q.sum(1) if kind == "tanimoto" else None
         sc = torch.as_tensor(self_col[a:b], device=device)
         best_s = best_i = None
-        for r0 in range(0, n_r, r_block):
-            r1 = min(r0 + r_block, n_r)
+        for r0 in range(0, n_r, block):
+            r1 = min(r0 + block, n_r)
             S = Q @ reference[r0:r1].float().T
             if kind == "tanimoto":
-                S = S / (q_count[:, None] + r_count[None, r0:r1] - S).clamp_min(1)
+                denom = q_count[:, None] + r_count[None, r0:r1]
+                denom.sub_(S).clamp_min_(1)
+                S.div_(denom)
+                del denom
             rows = torch.nonzero((sc >= r0) & (sc < r1)).flatten()
             if len(rows):
                 S[rows, sc[rows] - r0] = -float("inf")
