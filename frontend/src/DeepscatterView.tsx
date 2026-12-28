@@ -1027,6 +1027,24 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
               clearHover();
               void untangle.showGroups();
             }}
+            onMove={(from) => {
+              clearHover();
+              untangle.startMoving(from);
+            }}
+            onStop={untangle.stopMoving}
+            onBack={() => {
+              clearHover();
+              untangle.moveBack();
+            }}
+            onScrub={(t) => {
+              clearHover();
+              untangle.scrub(t);
+            }}
+            onGoals={(goals) => {
+              clearHover();
+              untangle.setGoals(goals);
+            }}
+            slider={untangle.slider}
             onRestore={() => {
               clearHover();
               void untangle.restore();

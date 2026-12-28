@@ -1,12 +1,38 @@
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type RefObject } from 'react';
 import { SmilesStructure } from '../SmilesStructure';
 import { useTheme } from '../theme';
+import { BALANCED, K, type Goals } from './layout';
+import type { Shown } from './layout.worker';
 import { MAX_IN_VIEW, groupColor, type GroupInfo, type UntangleState } from './useUntangle';
 
 /** Groups with a drawing in the legend, largest first. */
 const DRAWN = 6;
 /** After a click on a card the pointer has to move this far (CSS px) before it points at a card again. */
 const MOVED_ON = 10;
+
+const percent = (v: number) => `${Math.round(v * 100)}%`;
+
+/** The goals the user can weigh, and how well they are met. */
+const GOALS: { goal: keyof Goals; label: string; met: (now: Shown, map: Shown) => string; title: string }[] = [
+  {
+    goal: 'near',
+    label: 'Similar ones side by side',
+    met: (now, map) => `${percent(now.near)} (map ${percent(map.near)})`,
+    title: `How many of a molecule's ${K} most similar molecules in view are also its ${K} nearest dots`
+  },
+  {
+    goal: 'overall',
+    label: 'Groups by similarity',
+    met: (now, map) => `${percent(now.overall)} (map ${percent(map.overall)})`,
+    title: 'Take three random molecules: how often is the one more similar to the first also nearer to it? Guessing gets 50%'
+  },
+  {
+    goal: 'stay',
+    label: 'Dots stay near their place',
+    met: (now) => `moved ${percent(now.moved)}`,
+    title: "How far a typical dot is from its place on the map, as a share of the view's width"
+  }
+];
 
 /** Two significant digits: the count is an estimate. */
 function about(n: number): string {
@@ -19,13 +45,28 @@ function about(n: number): string {
 export function UntanglePanel({
   state,
   onShow,
+  onMove,
+  onStop,
+  onBack,
+  onGoals,
+  onScrub,
+  slider,
   onRestore
 }: {
   state: UntangleState;
   onShow: () => void;
+  /** Rearrange, starting from the map or going on from where it was stopped. */
+  onMove: (from: 'map' | 'here') => void;
+  onStop: () => void;
+  /** Put the dots back to the map. */
+  onBack: () => void;
+  onGoals: (goals: Goals) => void;
+  /** Go to any place in the movement, 0 to 1. */
+  onScrub: (t: number) => void;
+  slider: RefObject<HTMLInputElement>;
   onRestore: () => void;
 }) {
-  const { inView, phase, stale, result, error } = state;
+  const { inView, phase, stale, result, error, move, rounds, goals, shares } = state;
   if (inView === null) return null;
   const tooMany = inView > MAX_IN_VIEW;
   const on = phase === 'on';
@@ -33,6 +74,7 @@ export function UntanglePanel({
 
   let text = 'Colours the molecules in view by how similar they really are';
   if (error) text = error;
+  else if (on && move !== 'off') text = `Round ${rounds}`;
   else if (on && result) {
     text = result.complete ? '' : `Random ${result.shown.toLocaleString()} of the molecules in view`;
   } else if (tooMany) {
@@ -52,17 +94,80 @@ export function UntanglePanel({
         </button>
       )}
       {on && (
-        <button type="button" className="btn" onClick={onRestore} title="Escape">
-          Back to map
-        </button>
+        <>
+          <button type="button" className="btn" onClick={onRestore} title="Escape">
+            Back to map
+          </button>
+          <label className="untangle-move" title="Off: every dot stays at its place on the map">
+            <input
+              type="checkbox"
+              checked={move !== 'off'}
+              onChange={(e) => (e.target.checked ? onMove('map') : onBack())}
+            />
+            Move similar ones together
+          </label>
+          {(move === 'running' || move === 'settling') && (
+            <button type="button" className="btn btn-primary" onClick={onStop} disabled={move === 'settling'}>
+              Stop
+            </button>
+          )}
+          {move === 'on' && (
+            <button type="button" className="btn" onClick={() => onMove('here')} title="More rounds, from where it stopped">
+              Continue
+            </button>
+          )}
+          {move === 'on' && (
+            <label className="untangle-move" title="Drag to replay the movement">
+              Map
+              <input
+                ref={slider}
+                type="range"
+                min={0}
+                max={1}
+                step="any"
+                defaultValue={1}
+                aria-label="Movement from the map to the new places"
+                onChange={(e) => onScrub(Number(e.target.value))}
+              />
+              Moved
+            </label>
+          )}
+        </>
       )}
       <span
         role="status"
-        aria-live="polite"
+        aria-live={move === 'running' ? 'off' : 'polite'}
         title={result ? `Loaded in ${Math.round(result.loadMs)} ms, computed in ${Math.round(result.computeMs)} ms` : undefined}
       >
         {text}
       </span>
+      {on && move !== 'off' && (
+        <div className="untangle-goals" role="group" aria-label="What matters more?">
+          <strong title="The goals compete, so only the differences between the sliders count">What matters more?</strong>
+          {GOALS.map(({ goal, label, met, title }) => (
+            <label key={goal} title={title}>
+              {label}
+              <span>{shares ? met(shares.now, shares.map) : ''}</span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={goals[goal]}
+                onChange={(e) => onGoals({ ...goals, [goal]: Number(e.target.value) })}
+              />
+            </label>
+          ))}
+          <button
+            type="button"
+            className="btn"
+            onClick={() => onGoals(BALANCED)}
+            disabled={GOALS.every(({ goal }) => goals[goal] === BALANCED[goal])}
+          >
+            Reset
+          </button>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,9 +1,12 @@
 /**
- * Canvas on top of the map that draws the grouped molecules at their map
- * positions. All groups are drawn softly until the user points at one, which
- * then stands out, with the groups most similar to it a little fainter. It
- * never takes pointer events: Deepscatter keeps handling pan and zoom, and the
- * overlay redraws with whatever view Deepscatter currently has.
+ * Canvas on top of the map that draws the grouped molecules, at their map
+ * positions or (on request) rearranged. While a layout is computed the dots
+ * follow it live; afterwards the movement can be replayed, one group after
+ * another, with trails that show what went where. All groups are drawn
+ * softly until the user points at one, which then stands out, with the groups
+ * most similar to it a little fainter. It never takes pointer events:
+ * Deepscatter keeps handling pan and zoom, and the overlay redraws with
+ * whatever view Deepscatter currently has.
  */
 import type { Bounds } from './vectorStore';
 
@@ -42,7 +45,9 @@ export function readMapView(plot: unknown): MapView | null {
 
 export type OverlayPoints = {
   /** Map positions. */
-  xy: Float32Array;
+  from: Float32Array;
+  /** Rearranged positions; the map positions until ``setTargets``. */
+  to: Float32Array;
   /** CSS colour per group. */
   colors: string[];
   /** Group of each point; 0 is the largest. */
@@ -55,6 +60,15 @@ export type OverlayPoints = {
   k: number;
 };
 
+/** Rearranging: the largest groups move one by one, all others together at the end. */
+const ONE_BY_ONE = 6;
+/** How long one group moves, and how long after it the next one starts. */
+const GROUP_MS = 800;
+const NEXT_MS = 400;
+/** How long a trail takes to fade once its group has arrived. */
+const TRAIL_FADE_MS = 600;
+/** The way back to the map, all groups together. */
+const BACK_MS = 900;
 const FADE_MS = 200;
 /** Smallest base diameter: the overlay has few points, so they can be easy to hit. */
 const MIN_DIAMETER = 4;
@@ -69,12 +83,28 @@ const RELATED = 0.65;
 const DWELL_MS = 120;
 /** How long a group takes to come forward or step back. */
 const FOCUS_MS = 150;
+/** Dots go this fast towards their places in the latest round of a running layout. */
+const FOLLOW_MS = 60;
+/** Opacity of the groups that wait while another one moves. */
+const WAITING = 0.35;
+const TRAIL_OPACITY = 0.4;
 
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+const ease = (t: number) => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2);
 
 export class UntangleOverlay {
   private canvas = document.createElement('canvas');
   private points: OverlayPoints | null = null;
+  /** Place in the whole movement: 0 = map positions, 1 = rearranged. */
+  private t = 0;
+  /** For each step (one large group, or all others): how far it has moved, and how visible its trails are. */
+  private moved: number[] = [];
+  private trail: number[] = [];
+  private motion: { from: number; to: number; start: number; ms: number; done: () => void } | null = null;
+  /** Latest places of a layout that is being computed. */
+  private goal: Float32Array | null = null;
+  private running = false;
   private alpha = 1;
   private hovered = -1;
   /** Group of the card under the pointer, and the group the user clicked; -1 for none. */
@@ -94,15 +124,20 @@ export class UntangleOverlay {
     private host: HTMLElement,
     private view: () => MapView | null,
     /** Base point diameter of the map in CSS pixels. */
-    private diameter: () => number
+    private diameter: () => number,
+    /** Told the place in the movement whenever it changes. */
+    private onProgress: (t: number) => void
   ) {
     this.canvas.className = 'untangle-canvas';
     host.appendChild(this.canvas);
   }
 
-  /** Draw new points. */
+  /** Draw new points at their map positions. */
   show(points: OverlayPoints) {
     this.points = points;
+    this.motion = null;
+    this.goal = null;
+    this.running = false;
     this.alpha = 1;
     this.hovered = -1;
     this.card = -1;
@@ -110,15 +145,35 @@ export class UntangleOverlay {
     this.members = points.colors.map(() => []);
     points.group.forEach((g, i) => this.members[g].push(i));
     this.emphasis = points.colors.map(() => 0);
+    this.setProgress(0);
     this.drawn = '';
     if (!this.frame) this.frame = requestAnimationFrame(this.tick);
   }
 
-  /** Change the groups' colours. */
+  /** Change the groups' colours without moving the dots. */
   recolor(colors: string[]) {
     if (!this.points) return;
     this.points = { ...this.points, colors };
     this.drawn = '';
+  }
+
+  /** Head for the places of the latest round of a layout; ``done`` marks its last ones. */
+  follow(places: Float32Array, done: boolean) {
+    if (!this.points) return;
+    if (!this.running) {
+      // Start from where the dots are drawn now.
+      const { from, to, group } = this.points;
+      const now = to.map((v, a) => mix(from[a], v, this.moved[Math.min(group[a >> 1], ONE_BY_ONE)]));
+      this.points = { ...this.points, to: now };
+      this.scrubTo(1);
+    }
+    this.goal = places;
+    this.running = !done;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      if (done) this.points = { ...this.points, to: places };
+      this.goal = null;
+      this.drawn = '';
+    }
   }
 
   /** Make the group of a card under the pointer stand out; -1 clears. */
@@ -131,9 +186,36 @@ export class UntangleOverlay {
     this.pinned = group;
   }
 
+  /** Dots are on their way, so none can be pointed at. */
+  get moving(): boolean {
+    return this.motion !== null;
+  }
+
   /** Group of a dot. */
   groupOf(i: number): number {
     return this.points?.group[i] ?? -1;
+  }
+
+  /** Move to the rearranged (1) or the map (0) positions. */
+  moveTo(target: 0 | 1): Promise<void> {
+    this.motion?.done();
+    this.goal = null;
+    this.running = false;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      this.scrubTo(target);
+      return Promise.resolve();
+    }
+    const ms = target ? this.duration() * (1 - this.t) : BACK_MS;
+    return new Promise((done) => {
+      this.motion = { from: this.t, to: target, start: performance.now(), ms, done };
+    });
+  }
+
+  /** Jump to any place in the movement (0 to 1) and stay there. */
+  scrubTo(t: number) {
+    this.motion?.done();
+    this.motion = null;
+    this.setProgress(t);
   }
 
   async fadeOut() {
@@ -147,7 +229,7 @@ export class UntangleOverlay {
   /** Index of the dot at a pixel position, or -1. */
   hit(px: number, py: number): number {
     const view = this.view();
-    if (!view || !this.points) return -1;
+    if (!view || !this.points || this.motion) return -1;
     let best = HIT_RADIUS ** 2;
     let found = -1;
     for (let i = 0; i < this.points.group.length; i++) {
@@ -169,28 +251,90 @@ export class UntangleOverlay {
   destroy() {
     cancelAnimationFrame(this.frame);
     this.frame = 0;
+    this.motion?.done();
+    this.motion = null;
     this.points = null;
     this.canvas.remove();
   }
 
-  private at(i: number, view: MapView): [number, number] {
-    const { xy } = this.points!;
-    return [view.toX(xy[2 * i]), view.toY(xy[2 * i + 1])];
+  private steps(): number {
+    return Math.min(ONE_BY_ONE, this.members.length - 1) + 1;
+  }
+
+  private duration(): number {
+    return (this.steps() - 1) * NEXT_MS + GROUP_MS + TRAIL_FADE_MS;
+  }
+
+  private setProgress(t: number) {
+    this.t = t;
+    const now = t * this.duration();
+    this.moved = [];
+    this.trail = [];
+    for (let s = 0; s < this.steps(); s++) {
+      const since = now - s * NEXT_MS;
+      this.moved.push(ease(clamp01(since / GROUP_MS)));
+      this.trail.push(Math.min(clamp01(since / 100), clamp01((GROUP_MS + TRAIL_FADE_MS - since) / TRAIL_FADE_MS)));
+    }
+    this.onProgress(t);
+  }
+
+  private step(i: number): number {
+    return Math.min(this.points!.group[i], ONE_BY_ONE);
+  }
+
+  private at(i: number, view: MapView, t = this.moved[this.step(i)]): [number, number] {
+    const { from, to } = this.points!;
+    return [
+      view.toX(from[2 * i] + (to[2 * i] - from[2 * i]) * t),
+      view.toY(from[2 * i + 1] + (to[2 * i + 1] - from[2 * i + 1]) * t)
+    ];
   }
 
   private tick = (now: number) => {
     this.frame = requestAnimationFrame(this.tick);
+    const move = this.motion;
+    if (move) {
+      const p = move.ms > 0 ? clamp01((now - move.start) / move.ms) : 1;
+      this.setProgress(move.from + (move.to - move.from) * p);
+      if (p === 1) {
+        this.motion = null;
+        move.done();
+      }
+    }
     const view = this.view();
     if (!view || !this.points) return;
+    const passed = now - this.lastTick;
     this.updateFocus(now);
+    this.updateLive(passed);
     const { clientWidth: w, clientHeight: h } = this.host;
     const base = Math.max(MIN_DIAMETER, this.diameter());
     // Redraw only when something visible changed.
-    const state = [view.k, view.tx, view.ty, w, h, base.toFixed(2), this.alpha, this.hovered, ...this.emphasis].join();
+    const state = [view.k, view.tx, view.ty, w, h, base.toFixed(2), this.t, this.alpha, this.hovered, ...this.emphasis].join();
     if (state === this.drawn) return;
     this.drawn = state;
     this.draw(view, w, h, base);
   };
+
+  /** Bring the dots closer to the latest round. */
+  private updateLive(passed: number) {
+    if (!this.goal) return;
+    const { goal } = this;
+    const { to } = this.points!;
+    const part = 1 - Math.exp(-passed / FOLLOW_MS);
+    let farthest = 0;
+    let spread = 0;
+    for (let a = 0; a < to.length; a++) {
+      const rest = goal[a] - to[a];
+      to[a] += rest * part;
+      farthest = Math.max(farthest, Math.abs(rest));
+      spread = Math.max(spread, Math.abs(goal[a] - goal[a % 2]));
+    }
+    this.drawn = '';
+    if (!this.running && farthest < 1e-4 * spread) {
+      to.set(goal);
+      this.goal = null;
+    }
+  }
 
   private updateFocus(now: number) {
     let group = this.card;
@@ -232,13 +376,44 @@ export class UntangleOverlay {
         if (grow) ctx.stroke();
       }
     };
+    /** A wedge from each dot's place on the map (thin end) to where it is now. */
+    const trails = (of: Iterable<number>, color: string) => {
+      ctx.beginPath();
+      for (const i of of) {
+        const [x0, y0] = this.at(i, view, 0);
+        const [x1, y1] = this.at(i, view);
+        const length = Math.hypot(x1 - x0, y1 - y0);
+        const r = (base * sizes[i]) / 2;
+        if (length <= r) continue;
+        const nx = (-(y1 - y0) / length) * r * 0.7;
+        const ny = ((x1 - x0) / length) * r * 0.7;
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1 + nx, y1 + ny);
+        ctx.lineTo(x1 - nx, y1 - ny);
+        ctx.closePath();
+      }
+      ctx.fillStyle = color;
+      ctx.fill();
+    };
+
     const focus = Math.max(...this.emphasis);
+    const moving = Math.max(...this.trail);
     // Large groups over small ones, and whatever stands out on top.
     const order = Array.from(this.members.keys())
       .reverse()
       .sort((a, b) => this.emphasis[a] - this.emphasis[b]);
     for (const g of order) {
-      ctx.globalAlpha = this.alpha * mix(mix(SOFT, DIMMED, focus), 1, this.emphasis[g]);
+      const own = this.emphasis[g];
+      const trail = this.trail[Math.min(g, ONE_BY_ONE)];
+      // Only the group itself gets trails, not the similar ones.
+      const chosen = clamp01((own - RELATED) / (1 - RELATED));
+      const trailOpacity = TRAIL_OPACITY * Math.max(chosen, trail * (1 - focus));
+      if (trailOpacity > 0) {
+        ctx.globalAlpha = this.alpha * trailOpacity;
+        trails(this.members[g], colors[g]);
+      }
+      const unfocused = mix(SOFT, WAITING, moving) + (1 - WAITING) * trail;
+      ctx.globalAlpha = this.alpha * Math.min(1, mix(mix(unfocused, DIMMED, focus), 1, own));
       dots(this.members[g], colors[g]);
     }
     ctx.globalAlpha = this.alpha;
@@ -246,6 +421,7 @@ export class UntangleOverlay {
     if (this.hovered >= 0) {
       const style = getComputedStyle(this.host);
       const near = neighbours.subarray(this.hovered * k, (this.hovered + 1) * k);
+      const color = colors[group[this.hovered]];
       const [x, y] = this.at(this.hovered, view);
       ctx.strokeStyle = style.getPropertyValue('--accent');
       ctx.lineWidth = 1.5;
@@ -258,7 +434,15 @@ export class UntangleOverlay {
       for (const j of near) dots([j], colors[group[j]], 1.5);
       ctx.strokeStyle = style.getPropertyValue('--ink');
       ctx.lineWidth = 2;
-      dots([this.hovered], colors[group[this.hovered]], 3);
+      const [x0, y0] = this.at(this.hovered, view, 0);
+      if (Math.hypot(x - x0, y - y0) > 1) {
+        // Where it was on the map: an empty ring at the thin end of its trail.
+        trails([this.hovered], color);
+        ctx.beginPath();
+        ctx.arc(x0, y0, base, 0, 2 * Math.PI);
+        ctx.stroke();
+      }
+      dots([this.hovered], color, 3);
     }
   }
 }
