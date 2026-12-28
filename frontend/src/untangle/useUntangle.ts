@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { rankMultiplier } from '../autoDensity';
 import { GROUP_COLORS, type Theme } from '../theme';
 import { chooseColors } from './groupColors';
+import { BALANCED, type Goals } from './layout';
 import LayoutWorker from './layout.worker?worker';
-import type { GroupsReply, WorkerReply, WorkerRequest } from './layout.worker';
+import type { GroupsReply, MoveReply, WorkerReply, WorkerRequest } from './layout.worker';
 import { UntangleOverlay, readMapView } from './overlay';
 import type { Bounds, Picked, VectorStore } from './vectorStore';
 
@@ -36,6 +37,14 @@ export type UntangleState = {
   } | null;
   /** Group that is kept standing out, or -1. */
   pinned: number;
+  /** Rearranged so that similar molecules sit together. */
+  move: 'off' | 'running' | 'settling' | 'on';
+  /** Rounds of the layout done so far. */
+  rounds: number;
+  /** How much each goal matters when the dots move. */
+  goals: Goals;
+  /** How well the map and the rearranged dots meet the goals. */
+  shares: MoveReply['shares'];
 };
 
 export type GroupedPoint = { rank: number; x: number; y: number };
@@ -46,9 +55,13 @@ const IDLE: UntangleState = {
   stale: false,
   error: null,
   result: null,
-  pinned: -1
+  pinned: -1,
+  move: 'off',
+  rounds: 0,
+  goals: BALANCED,
+  shares: null
 };
-const OFF = { phase: 'off', stale: false, result: null, pinned: -1 } as const;
+const OFF = { phase: 'off', stale: false, result: null, pinned: -1, move: 'off', shares: null } as const;
 
 const area = (b: Bounds) => (b.x[1] - b.x[0]) * (b.y[1] - b.y[0]);
 function shared(a: Bounds, b: Bounds): number {
@@ -63,7 +76,7 @@ export function groupColor(theme: Theme, number: number): string {
 
 /**
  * Shows which molecules in view are really similar. The dots stay where they
- * are and are coloured by group.
+ * are and are coloured by group; rearranging them is optional.
  */
 export function useUntangle({
   plot,
@@ -89,6 +102,9 @@ export function useUntangle({
   const current = useRef<{ points: Picked; group: Int32Array; colors: number[]; bounds: Bounds } | null>(null);
   const pinned = useRef(-1);
   const settle = useRef<number | undefined>(undefined);
+  /** Slider that shows the place in the movement; set directly, not through React, as it changes every frame. */
+  const slider = useRef<HTMLInputElement>(null);
+  const goals = useRef<Goals>(IDLE.goals);
   /** True while the overlay, not the map, answers hover and click. */
   const active = useRef(false);
   const diameterRef = useRef(diameter);
@@ -111,7 +127,7 @@ export function useUntangle({
     (next: VectorStore | null) => {
       drop();
       store.current = next;
-      setState(IDLE);
+      setState({ ...IDLE, goals: goals.current });
     },
     [drop]
   );
@@ -163,7 +179,7 @@ export function useUntangle({
       if (points.n < MIN_POINTS) throw new Error('Too few molecules in view to group.');
       const t1 = performance.now();
       const { n, dims, vec, xy } = points;
-      const reply = await ask<GroupsReply>({ id, type: 'groups', n, dims, vec });
+      const reply = await ask<GroupsReply>({ id, type: 'groups', n, dims, vec, xy, width: view.bounds.x[1] - view.bounds.x[0] });
       if (id !== run.current) return;
       const t2 = performance.now();
       const { groups, neighbours, k } = reply;
@@ -184,11 +200,15 @@ export function useUntangle({
       overlay.current ??= new UntangleOverlay(
         el,
         () => readMapView(plot.current),
-        () => diameterRef.current()
+        () => diameterRef.current(),
+        (t) => {
+          if (slider.current) slider.current.value = String(t);
+        }
       );
       const logMax = Math.log(Math.max(2, maxRank.current ?? 2));
       overlay.current.show({
-        xy,
+        from: xy,
+        to: xy,
         colors: colors.map((c) => groupColor(theme, c)),
         sizes: Float32Array.from(points.rank, (rank) => rankMultiplier(rank, logMax)),
         group: groups.of,
@@ -202,6 +222,8 @@ export function useUntangle({
       patch({
         phase: 'on',
         stale: false,
+        move: 'off',
+        shares: null,
         pinned: pinned.current,
         result: {
           shown: n,
@@ -225,8 +247,68 @@ export function useUntangle({
     }
   }, [ask, drop, host, maxRank, onViewChange, patch, plot, theme]);
 
+  /**
+   * Rearrange the grouped molecules so similar ones sit together, live until
+   * ``stopMoving`` or the layout's own end, from the map or from where it was stopped.
+   */
+  const startMoving = useCallback(
+    (from: 'map' | 'here') => {
+      const w = worker.current;
+      if (!overlay.current || !active.current || !w) return;
+      const id = ++run.current;
+      const onMessage = ({ data }: MessageEvent<WorkerReply>) => {
+        if (id !== run.current) w.removeEventListener('message', onMessage);
+        if (id !== run.current || data.id !== id) return;
+        if (data.type === 'error') {
+          w.removeEventListener('message', onMessage);
+          console.warn('Rearranging failed', data.error);
+          void overlay.current?.moveTo(0);
+          patch({ move: 'off', shares: null, error: data.error });
+        } else if (data.type === 'move') {
+          overlay.current?.follow(data.xy, data.done);
+          if (data.done) w.removeEventListener('message', onMessage);
+          // Not on every round: each change draws the whole page again.
+          if (data.shares) patch({ shares: data.shares, rounds: data.rounds, ...(data.done && { move: 'on' }) });
+        }
+      };
+      w.addEventListener('message', onMessage);
+      w.postMessage({ id, type: 'move', from, goals: goals.current } satisfies WorkerRequest);
+      host.current?.setAttribute('data-untangled', 'moved');
+      patch({ move: 'running', error: null, ...(from === 'map' && { rounds: 0, shares: null }) });
+    },
+    [host, patch]
+  );
+
+  /** Stop the running layout; the dots settle first. */
+  const stopMoving = useCallback(() => {
+    worker.current?.postMessage({ id: run.current, type: 'stop' } satisfies WorkerRequest);
+    patch({ move: 'settling' });
+  }, [patch]);
+
+  /** Put the dots back to their places on the map. */
+  const moveBack = useCallback(() => {
+    const id = ++run.current;
+    worker.current?.postMessage({ id, type: 'cancel' } satisfies WorkerRequest);
+    host.current?.setAttribute('data-untangled', 'groups');
+    patch({ move: 'off', shares: null });
+    void overlay.current?.moveTo(0);
+  }, [host, patch]);
+
+  /** Change how much each goal matters. Dots that have moved go on from where they are, also after a stop. */
+  const setGoals = useCallback(
+    (next: Goals) => {
+      goals.current = next;
+      patch({ goals: next });
+      if (state.move === 'off') return;
+      if (state.move !== 'running') startMoving('here');
+      worker.current?.postMessage({ id: run.current, type: 'weigh', goals: next } satisfies WorkerRequest);
+    },
+    [patch, startMoving, state.move]
+  );
+
   const restore = useCallback(async () => {
     const id = ++run.current;
+    worker.current?.postMessage({ id, type: 'cancel' } satisfies WorkerRequest);
     active.current = false;
     host.current?.removeAttribute('data-untangled');
     const layer = overlay.current;
@@ -235,12 +317,14 @@ export function useUntangle({
       layer.highlight(-1);
       layer.focus(-1);
       layer.pin(-1);
+      if (state.move !== 'off') await layer.moveTo(0);
+      if (id !== run.current) return;
       await layer.fadeOut();
       if (id !== run.current) return;
     }
     drop();
     patch(OFF);
-  }, [drop, host, patch]);
+  }, [drop, host, patch, state.move]);
 
   /** The grouped molecule under a pixel position; also marks it. Null when there is none. */
   const pointAt = useCallback((x: number, y: number): GroupedPoint | null => {
@@ -249,8 +333,12 @@ export function useUntangle({
     const i = overlay.current.hit(x, y);
     overlay.current.highlight(i);
     if (i < 0) return null;
+    // Always the molecule's place on the map, even when it is drawn elsewhere.
     return { rank: from.points.rank[i], x: from.points.xy[2 * i], y: from.points.xy[2 * i + 1] };
   }, []);
+
+  /** Go to any place in the movement, from 0 (map) to 1 (together). */
+  const scrub = useCallback((t: number) => overlay.current?.scrubTo(t), []);
 
   /** Keep one group standing out (-1: none). */
   const pinGroup = useCallback(
@@ -266,7 +354,7 @@ export function useUntangle({
   const clickAt = useCallback(
     (x: number, y: number) => {
       const layer = overlay.current;
-      if (active.current && layer) pinGroup(layer.groupOf(layer.hit(x, y)));
+      if (active.current && layer && !layer.moving) pinGroup(layer.groupOf(layer.hit(x, y)));
     },
     [pinGroup]
   );
@@ -297,5 +385,5 @@ export function useUntangle({
     [drop]
   );
 
-  return { state, active, setStore, onViewChange, showGroups, restore, pointAt, clickAt, pinGroup, focusGroup };
+  return { state, active, setStore, onViewChange, showGroups, startMoving, stopMoving, moveBack, setGoals, scrub, slider, restore, pointAt, clickAt, pinGroup, focusGroup };
 }

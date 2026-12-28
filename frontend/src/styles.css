@@ -858,6 +858,10 @@ input[type='checkbox'] {
   opacity: 0.3;
 }
 
+.map-area[data-untangled='moved'] #container-for-webgl-canvas {
+  opacity: 0.12;
+}
+
 .map-area[data-untangled] #deepscatter-svg circle {
   display: none;
 }
@@ -890,6 +894,52 @@ input[type='checkbox'] {
 
 .untangle-panel .btn {
   flex: none;
+}
+
+.untangle-move {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  cursor: pointer;
+}
+
+.untangle-move input[type='range'] {
+  width: 90px;
+}
+
+/* One slider per goal, in a row of their own. */
+.untangle-goals {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  padding-left: 4px;
+}
+
+.untangle-goals strong {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.untangle-goals label {
+  flex: 1 1 160px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 8px;
+}
+
+/* How well the goal is met. */
+.untangle-goals label span {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.untangle-goals input {
+  width: 100%;
+  margin: 0;
 }
 
 .groups-panel {
@@ -970,6 +1020,11 @@ input[type='checkbox'] {
   /* Leave room for the button bar below. */
   .detail-panel {
     max-height: calc(100% - 84px);
+  }
+
+  /* It has a second row then. */
+  .map-area[data-untangled='moved'] .detail-panel {
+    max-height: calc(100% - 156px);
   }
 }
 
