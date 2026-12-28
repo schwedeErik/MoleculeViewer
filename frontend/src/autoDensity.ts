@@ -22,7 +22,7 @@ export function rankSizeEncoding(maxRank: number) {
   };
 }
 
-function rankMultiplier(rank: number, logMax: number): number {
+export function rankMultiplier(rank: number, logMax: number): number {
   const t = logMax > 0 ? Math.log(Math.max(1, rank)) / logMax : 0;
   return RANK_SIZE_RANGE[0] + (RANK_SIZE_RANGE[1] - RANK_SIZE_RANGE[0]) * Math.min(1, t);
 }
@@ -237,6 +237,14 @@ function maxPointsFor(
   const share = Math.max(inView / sample.x.length, 1 / sample.x.length, 0.002);
   const sizeAdjust = Math.exp(Math.log(k) * ZOOM_BALANCE);
   return (points / share) * (sizeAdjust * sizeAdjust) / (k * k);
+}
+
+/** Base point diameter on screen (CSS pixels) for a Deepscatter ``point_size``; undoes the sizing above. */
+export function pointDiameter(plot: unknown, pointSize: number | undefined): number {
+  const r = (plot as { _renderer?: Renderer } | null)?._renderer;
+  if (!r?.zoom || !pointSize) return MIN_DIAMETER;
+  const scale = r.canvas?.clientWidth ? r.canvas.width / r.canvas.clientWidth : 1;
+  return (pointSize * Math.exp(Math.log(r.zoom.transform.k || 1) * ZOOM_BALANCE)) / scale;
 }
 
 /** Starting max_points for a view framed on `view` within the full extent `full`. */

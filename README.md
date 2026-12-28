@@ -226,6 +226,20 @@ Pushing to that branch redeploys the site. To ship frontend changes from `main`,
 
 ---
 
+## Similar groups (prototype)
+
+A 2D map cannot keep all similar molecules together. **Show similar groups** marks which molecules on screen (at most 2,000) really belong together, using their embedding vectors. The dots stay where they are and are coloured softly by group, with a typical structure for the largest ones; pointing at a dot makes its group stand out, together with the groups most similar to it (fainter), and clicking keeps it and shows the typical structures of these groups. Which groups are similar comes from the vectors, not from the map, where groups side by side may be unrelated. It runs entirely in the browser.
+
+It appears for maps that have small vector files next to their tiles:
+
+```bash
+cd backend
+python -m scripts.build_vector_tiles ../data/maps/chembl_mf/app   # needs shuffled/ and embeddings/
+cd ../frontend && npm run dev:static                              # lists the maps in data/maps as well
+```
+
+---
+
 ## Database migrations
 
 `db/init/` applies only to a **fresh** database volume. A database created by an older version may still have the single `molecules` table. To upgrade one, run the migrations in `db/migrations/` once, in order:

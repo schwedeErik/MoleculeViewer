@@ -18,9 +18,12 @@ import {
   computeAutoPrefs,
   enableHiDpiCanvas,
   adaptRendererToScale,
-  initialMaxPoints, rankSizeEncoding, ZOOM_BALANCE, type Sample } from './autoDensity';
+  initialMaxPoints, pointDiameter, rankSizeEncoding, ZOOM_BALANCE, type Sample } from './autoDensity';
 import { coreBounds, loadRootTile } from './DatasetPreview';
 import type { DatasetInfo } from './types';
+import { GroupsPanel, UntanglePanel } from './untangle/UntanglePanel';
+import { useUntangle } from './untangle/useUntangle';
+import { loadVectorStore } from './untangle/vectorStore';
 
 export type DeepscatterViewProps = {
   onBack: () => void;
@@ -267,6 +270,8 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
     },
     []
   );
+  /** Tells the similar groups about a click on the map; does nothing while they are off. */
+  const clickGroupRef = useRef<(x: number, y: number) => void>(() => {});
   const selectMoleculeRef = useRef(selectMolecule);
   selectMoleculeRef.current = selectMolecule;
 
@@ -275,11 +280,13 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       if (e.button !== 0) return;
       const pending = pendingClickRef.current;
       pendingClickRef.current = null;
-      if (!pending?.point) return;
+      if (!pending) return;
       const dx = e.clientX - pending.x;
       const dy = e.clientY - pending.y;
       if (dx * dx + dy * dy > CLICK_MOVE_PX * CLICK_MOVE_PX) return;
-      void selectMoleculeRef.current(pending.point);
+      const area = mapAreaRef.current?.getBoundingClientRect();
+      if (area) clickGroupRef.current(e.clientX - area.left, e.clientY - area.top);
+      if (pending.point) void selectMoleculeRef.current(pending.point);
     };
     window.addEventListener('pointerup', onPointerUp, true);
     return () => window.removeEventListener('pointerup', onPointerUp, true);
@@ -294,6 +301,21 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   const lastAutoRef = useRef<{ point_size: number; alpha: number; max_points?: number } | null>(null);
   const sampleRef = useRef<Sample | null>(null);
   const autoTimerRef = useRef<number | null>(null);
+  /** Set once Deepscatter runs: reacts to the point under the cursor. */
+  const pointUnderCursorRef = useRef<((point: Record<string, unknown> | undefined) => void) | null>(null);
+  const untangle = useUntangle({
+    plot: plotRef,
+    host: mapAreaRef,
+    theme,
+    maxRank: maxRankRef,
+    diameter: () => pointDiameter(plotRef.current, lastAutoRef.current?.point_size)
+  });
+  clickGroupRef.current = untangle.clickAt;
+  const { active: untangleActive, setStore: setUntangleStore, onViewChange: onUntangleViewChange } = untangle;
+  const lookupSmiles = useCallback(
+    async (rank: number) => (await smilesStoreRef.current?.lookup({ rank }))?.smiles?.trim() || null,
+    []
+  );
   const [status, setStatus] = useState<string>('Loading…');
   const [error, setError] = useState<string | null>(null);
   const [plotReady, setPlotReady] = useState(false);
@@ -404,6 +426,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       setPlotReady(false);
       readyRef.current = false;
       smilesStoreRef.current = null;
+      setUntangleStore(null);
       sampleRef.current = null;
       setStatus('Loading map tiles…');
       setLiveIx(null);
@@ -440,6 +463,11 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
           tileSuffix = manifest.tile_suffix;
           smilesStoreRef.current = await loadSmilesStore(manifestUrl, manifest);
           if (cancelled) return;
+          void loadVectorStore(manifestUrl, manifest).then((store) => {
+            if (cancelled || !store) return;
+            setUntangleStore(store);
+            onUntangleViewChange();
+          });
           if (manifest.bounds) {
             zoomBbox = {
               x: [manifest.bounds.min_x, manifest.bounds.max_x],
@@ -534,6 +562,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
         adaptRendererToScale(plot, renderScale);
 
         plot.click_function = (datum: Record<string, unknown>) => {
+          if (untangleActive.current) return; // the overlay's points are clicked instead
           const id = Number(datum.id ?? datum.molecule_id);
           void selectMolecule({
             id: Number.isFinite(id) ? id : null,
@@ -546,7 +575,9 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
 
         plot.tooltip_html = () => '';
         plot.highlit_point_change = (points: Record<string, unknown>[]) => {
-          const point = points?.[0];
+          if (!untangleActive.current) pointUnderCursorRef.current?.(points?.[0]);
+        };
+        pointUnderCursorRef.current = (point) => {
           const rawId = point ? Number(point.id ?? point.molecule_id) : NaN;
           const id = Number.isFinite(rawId) ? rawId : null;
           const ix = point ? Number(point.ix) : NaN;
@@ -607,10 +638,12 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
         plot.on_zoom = () => {
           refreshStatus();
           scheduleAutoDensity();
+          onUntangleViewChange();
         };
 
         readyRef.current = true;
         setPlotReady(true);
+        onUntangleViewChange();
         setStatus('');
         setLiveIx(readLiveMaxIx(plot));
       } catch (e) {
@@ -629,6 +662,8 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       cancelled = true;
       readyRef.current = false;
       setPlotReady(false);
+      setUntangleStore(null);
+      pointUnderCursorRef.current = null;
       clearHover();
       try {
         plot?.destroy?.();
@@ -640,7 +675,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
     };
     // Intentionally omit maxPoints/pointSize — those update in the next effect.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [datasetSlug, order, tilesReady, selectMolecule, clearHover, refreshStatus, scheduleAutoDensity]);
+  }, [datasetSlug, order, tilesReady, selectMolecule, clearHover, refreshStatus, scheduleAutoDensity, setUntangleStore, onUntangleViewChange, untangleActive]);
 
   // Detail or size slider moved: re-derive point budget, size and opacity.
   useEffect(() => {
@@ -707,6 +742,16 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       setCopied(false);
     }
   }
+
+  /** While the groups are shown, their dots, not the map's, are the ones under the cursor. */
+  const trackGroupedPoint = (e: React.PointerEvent<HTMLElement>) => {
+    if (!untangleActive.current) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const overUi = (e.target as HTMLElement | null)?.closest?.('[data-ds-ui]');
+    const point = overUi ? null : untangle.pointAt(e.clientX - rect.left, e.clientY - rect.top);
+    // Tiles identify a point by its row; here the rank does the same job.
+    pointUnderCursorRef.current?.(point ? { ...point, ix: point.rank } : undefined);
+  };
 
   return (
     <div className="mapview">
@@ -828,6 +873,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
             y: e.clientY - rect.top,
             buttons: e.buttons
           };
+          trackGroupedPoint(e);
         }}
         onPointerDownCapture={(e) => {
           if (e.button !== 0) return;
@@ -835,6 +881,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
             pendingClickRef.current = null;
             return;
           }
+          trackGroupedPoint(e); // a tap comes without a move before it
           pendingClickRef.current = {
             x: e.clientX,
             y: e.clientY,
@@ -846,6 +893,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
         onPointerLeave={() => {
           highlitRef.current = null;
           clearHover();
+          if (untangleActive.current) untangle.pointAt(-1e6, -1e6);
         }}
       >
         {!tilesReady && (
@@ -972,7 +1020,30 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
           </aside>
         )}
 
-        {plotReady && maxRankShown > 0 && (
+        {plotReady && (
+          <UntanglePanel
+            state={untangle.state}
+            onShow={() => {
+              clearHover();
+              void untangle.showGroups();
+            }}
+            onRestore={() => {
+              clearHover();
+              void untangle.restore();
+            }}
+          />
+        )}
+
+        {untangle.state.phase === 'on' && untangle.state.result && (
+          <GroupsPanel
+            state={{ ...untangle.state, result: untangle.state.result }}
+            lookupSmiles={lookupSmiles}
+            onFocus={untangle.focusGroup}
+            onPin={untangle.pinGroup}
+          />
+        )}
+
+        {plotReady && maxRankShown > 0 && untangle.state.phase !== 'on' && (
           <div className="float-panel map-legend" aria-label="Colour legend">
             <div className="legend-title">
               <span>Rank (log scale)</span>
