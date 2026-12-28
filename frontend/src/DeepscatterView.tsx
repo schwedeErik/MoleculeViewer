@@ -8,6 +8,7 @@ import {
   maxPointsForLodLevel
 } from './deepscatterLod';
 import { installDeepscatterBigIntFix } from './deepscatterBigIntFix';
+import { isViewMoving, resizePlot } from './deepscatterResize';
 import { SmilesStructure } from './SmilesStructure';
 import { compactTileProxy } from './compactTiles';
 import { loadSmilesStore, type SmilesStore } from './smilesStore';
@@ -63,6 +64,8 @@ type HoverPoint = { key: number; id: number | null; rank: number; x: number; y: 
 const HOVER_DELAY_MS = 120;
 /** Mouse movement below this (px) counts as a click, not a pan. */
 const CLICK_MOVE_PX = 6;
+/** The map area must keep its size this long before the map is resized to it. */
+const RESIZE_DELAY_MS = 120;
 const TOOLTIP_IMG_W = 220;
 const TOOLTIP_IMG_H = 165;
 const TOOLTIP_W = TOOLTIP_IMG_W + 18;
@@ -705,6 +708,36 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       })
       .catch((e) => console.warn('Deepscatter theme update failed', e));
   }, [theme, plotReady]);
+
+  // Fit the map to its area when that changes size. Observing also reports the
+  // size once at the start, which covers a change while the map was loading.
+  useEffect(() => {
+    const el = containerRef.current;
+    const plot = plotRef.current;
+    if (!plotReady || !el || !plot) return;
+    let timer: number | undefined;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(resize, RESIZE_DELAY_MS);
+    };
+    const resize = () => {
+      if (isViewMoving(plot)) return schedule();
+      const rect = el.getBoundingClientRect();
+      const width = Math.floor(rect.width);
+      const height = Math.floor(rect.height);
+      if (!width || !height || !resizePlot(plot, el, width, height)) return;
+      paintMapBackground(el, themeRef.current);
+      highlitRef.current = null;
+      clearHover();
+      applyAutoDensity();
+    };
+    const observer = new ResizeObserver(schedule);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      window.clearTimeout(timer);
+    };
+  }, [plotReady, clearHover, applyAutoDensity]);
 
   useEffect(() => setCopied(false), [selected]);
 

@@ -270,11 +270,12 @@ const MAX_RENDER_SCALE = 2;
  * Enlarge the canvas backing store to device pixels before the renderer is
  * created (it reads the canvas size once), keeping its CSS size unchanged.
  * Returns the scale; pass it to `adaptRendererToScale` once the renderer exists.
+ * Called again when the map is resized (see deepscatterResize.ts).
  */
 export function enableHiDpiCanvas(container: HTMLElement, width: number, height: number): number {
   const scale = Math.min(MAX_RENDER_SCALE, Math.max(1, window.devicePixelRatio || 1));
   const canvas = container.querySelector<HTMLCanvasElement>('#container-for-webgl-canvas canvas');
-  if (!canvas || scale === 1) return 1;
+  if (!canvas) return 1;
   canvas.setAttribute('width', String(Math.round(width * scale)));
   canvas.setAttribute('height', String(Math.round(height * scale)));
   canvas.style.width = `${width}px`;
@@ -286,14 +287,18 @@ export function enableHiDpiCanvas(container: HTMLElement, width: number, height:
  * Adapt a renderer drawing to an enlarged canvas (enableHiDpiCanvas):
  * Deepscatter positions points in CSS pixels and converts them to clip space
  * with the canvas size, so scale its zoom matrix to canvas pixels; mouse
- * picking passes CSS-pixel offsets, so scale those too.
+ * picking passes CSS-pixel offsets, so scale those too. Calling it again
+ * replaces the scale.
  */
 export function adaptRendererToScale(plot: unknown, scale: number) {
-  if (scale === 1) return;
-  type R = { props: { zoom_matrix: number[] }; color_pick(x: number, y: number): unknown; __hiDpi?: boolean };
+  type R = { props: { zoom_matrix: number[] }; color_pick(x: number, y: number): unknown; __hiDpiScale?: number };
   const r = (plot as { _renderer?: R })?._renderer;
-  if (!r || r.__hiDpi) return;
-  r.__hiDpi = true;
+  if (!r) return;
+  const adapted = r.__hiDpiScale !== undefined;
+  if (!adapted && scale === 1) return;
+  r.__hiDpiScale = scale;
+  if (adapted) return;
+  const current = () => r.__hiDpiScale ?? 1;
   const proto = Object.getPrototypeOf(r);
   const desc = Object.getOwnPropertyDescriptor(proto, 'props');
   if (desc?.get) {
@@ -303,11 +308,11 @@ export function adaptRendererToScale(plot: unknown, scale: number) {
       get() {
         const props = getProps.call(r);
         const m = props.zoom_matrix; // row-major [k, 0, tx, 0, k, ty, 0, 0, 1]
-        for (let i = 0; i < 6; i++) m[i] *= scale;
+        for (let i = 0; i < 6; i++) m[i] *= current();
         return props;
       }
     });
   }
   const pick = r.color_pick.bind(r);
-  r.color_pick = (x: number, y: number) => (y === 0 ? null : pick(Math.round(x * scale), Math.round(y * scale)));
+  r.color_pick = (x: number, y: number) => (y === 0 ? null : pick(Math.round(x * current()), Math.round(y * current())));
 }
