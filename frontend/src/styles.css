@@ -849,6 +849,130 @@ input[type='checkbox'] {
   color: var(--ink);
 }
 
+/* Similar groups: the map stays faintly visible behind the coloured molecules. */
+.map-area #container-for-webgl-canvas {
+  transition: opacity 0.6s;
+}
+
+.map-area[data-untangled] #container-for-webgl-canvas {
+  opacity: 0.3;
+}
+
+.map-area[data-untangled] #deepscatter-svg circle {
+  display: none;
+}
+
+.untangle-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.untangle-panel {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  z-index: 4;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px 8px 8px;
+  width: max-content;
+  max-width: min(1040px, calc(100% - 24px));
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.untangle-panel .btn {
+  flex: none;
+}
+
+.groups-panel {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 3;
+  width: 288px;
+  max-height: calc(100% - 24px);
+  overflow: auto;
+  padding: 10px 12px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.groups-panel h2 {
+  font-size: 13px;
+  margin: 0 0 8px;
+  color: var(--ink);
+}
+
+.groups-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.group-card {
+  font: inherit;
+  color: var(--ink-2);
+  text-align: left;
+  padding: 0;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  cursor: pointer;
+}
+
+.group-card:hover,
+.group-card[aria-pressed='true'] {
+  border-color: var(--group-color);
+  box-shadow: 0 0 0 1px var(--group-color);
+}
+
+.group-card-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 6px;
+}
+
+.groups-panel > div + div {
+  margin-top: 4px;
+}
+
+.groups-panel > .btn {
+  margin-top: 8px;
+}
+
+.group-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--group-color);
+}
+
+/* Beside the legend when they would overlap in the middle. */
+@media (max-width: 1680px) {
+  .untangle-panel {
+    left: auto;
+    right: 12px;
+    transform: none;
+    max-width: calc(100% - 324px);
+  }
+
+  /* Leave room for the button bar below. */
+  .detail-panel {
+    max-height: calc(100% - 84px);
+  }
+}
+
 .map-legend {
   position: absolute;
   left: 12px;
@@ -1006,8 +1130,19 @@ input[type='checkbox'] {
     max-height: 60%;
   }
 
-  .map-legend {
+  .map-legend,
+  .groups-panel {
     display: none;
+  }
+
+  /* The detail panel uses the bottom edge here. */
+  .untangle-panel {
+    left: 12px;
+    top: 12px;
+    bottom: auto;
+    width: auto;
+    max-width: none;
+    flex-wrap: wrap;
   }
 
   .legal-footer {
