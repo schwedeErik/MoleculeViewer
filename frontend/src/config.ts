@@ -30,7 +30,13 @@ export function datasetsUrl(): string {
 
 /** Load dataset catalog; static builds use the bundled list (no stale fetch). */
 export async function loadDatasetsCatalog(signal?: AbortSignal): Promise<DatasetInfo[]> {
-  if (isStatic) return bundledDatasets as DatasetInfo[];
+  if (isStatic) {
+    const bundled = bundledDatasets as DatasetInfo[];
+    if (!import.meta.env.DEV) return bundled;
+    // Dev server only: maps built on this machine (data/maps, see vite.config.ts).
+    const local = await fetch(`${assetBase}local-maps.json`, signal ? { signal } : undefined);
+    return local.ok ? [...((await local.json()) as DatasetInfo[]), ...bundled] : bundled;
+  }
   const res = await fetch(datasetsUrl(), signal ? { signal } : undefined);
   if (!res.ok) throw new Error(`Failed to load datasets (${res.status})`);
   return res.json();

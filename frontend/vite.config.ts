@@ -1,7 +1,9 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import type { Plugin as EsbuildPlugin } from 'esbuild';
-import { readFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { readFile, readdir, stat } from 'node:fs/promises';
+import path from 'node:path';
 
 /**
  * Deepscatter declares its point vertex shader `mediump`. Desktop GPUs run
@@ -60,13 +62,52 @@ const deepscatterHighpEsbuild: EsbuildPlugin = {
   }
 };
 
+/**
+ * Dev server only: offer the maps built on this machine (data/maps/<slug>/app)
+ * next to the bundled ones, without copying them into public/. Production
+ * builds never include them.
+ */
+const LOCAL_MAPS = path.resolve(__dirname, '../data/maps');
+
+const localMaps: Plugin = {
+  name: 'local-maps',
+  apply: 'serve',
+  configureServer(server) {
+    server.middlewares.use(async (req, res, next) => {
+      const url = decodeURIComponent((req.url ?? '').split('?')[0]);
+      if (url === '/local-maps.json') {
+        const slugs = await readdir(LOCAL_MAPS).catch(() => [] as string[]);
+        const maps = await Promise.all(
+          slugs.map(async (slug, i) => {
+            const json = await readFile(path.join(LOCAL_MAPS, slug, 'app/dataset.json'), 'utf8').catch(() => null);
+            return json && { ...JSON.parse(json), slug, id: 1000 + i };
+          })
+        );
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify(maps.filter(Boolean)));
+        return;
+      }
+      const match = /^\/deepscatter\/([^/]+)\/(.+)$/.exec(url);
+      if (!match) return next();
+      const root = path.join(LOCAL_MAPS, match[1], 'app');
+      const file = path.join(root, match[2]);
+      if (!root.startsWith(LOCAL_MAPS + path.sep) || !file.startsWith(root + path.sep)) return next();
+      const info = await stat(file).catch(() => null);
+      if (!info?.isFile()) return next();
+      res.setHeader('Content-Type', file.endsWith('.json') ? 'application/json' : 'application/octet-stream');
+      res.setHeader('Content-Length', info.size);
+      createReadStream(file).pipe(res);
+    });
+  }
+};
+
 const isStatic = process.env.VITE_STATIC === 'true';
 /** Custom domain (chemmaps.de) and local static preview use `/`. */
 const base = process.env.VITE_BASE ?? '/';
 
 export default defineConfig({
   base,
-  plugins: [react(), deepscatterHighp],
+  plugins: [react(), deepscatterHighp, localMaps],
   server: {
     port: 5173,
     proxy: isStatic
