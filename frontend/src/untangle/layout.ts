@@ -10,11 +10,14 @@
  * layout starts from the map, and a spring pulls every dot back towards its
  * place there. Pure functions, run in layout.worker.ts.
  */
+import { insert, type Neighbours } from './neighbours';
 
-/** Neighbours per molecule. */
-export const K = 15;
-/** Standard deviation of the start layout; larger spreads clusters less and keeps the map's shape. */
-const START_SCALE = 25;
+/**
+ * Standard deviation of the start layout for ``n`` molecules. In a wider one the neighbours sort
+ * themselves out better but need more rounds. More molecules need more room; growing with the
+ * square root of their number would keep them as dense, but takes too long to get anywhere.
+ */
+const startScale = (n: number) => 40 * (n / 2000) ** 0.3;
 /**
  * How much each goal matters, from 0 to 1: similar molecules side by side, an overall
  * arrangement by similarity, and dots that stay near their place on the map. The goals
@@ -22,9 +25,13 @@ const START_SCALE = 25;
  */
 export type Goals = { near: number; overall: number; stay: number };
 export const BALANCED: Goals = { near: 0.5, overall: 0.5, stay: 0.5 };
-/** Strength per round, relative to the step size: sorting out the neighbours, the pull between mid-near molecules, and the spring back to the map. */
+/**
+ * Strength per round, relative to the step size: sorting out the neighbours, the pull between
+ * mid-near molecules, and the spring back to the map. The last two grow with the distance, so they
+ * are given for a layout with standard deviation 1.
+ */
 export type Pulls = { near: number; middle: number; spring: number };
-const BALANCED_PULLS: Pulls = { near: 1, middle: 0.01, spring: 0.03 };
+const BALANCED_PULLS: Pulls = { near: 1, middle: 0.25, spring: 0.75 };
 /** The end of the scale is this many times stronger than its middle, and the start this many times weaker. */
 const RANGE = 8;
 /** Mid-near pairs per molecule, and how many random molecules each is chosen from (both as in PaCMAP). */
@@ -32,8 +39,13 @@ const MIDDLE = 5;
 const CANDIDATES = 6;
 /** Random dots that push per attraction. More come closer to exact t-SNE and take longer. */
 const PUSHES = 20;
-/** Rounds with shrinking steps that let the dots come to rest. */
-const SETTLE_ROUNDS = 30;
+/**
+ * How many dots each of those stands for. The more dots there are, the fewer of the random ones
+ * are close enough to push; without this the dots of a large view pile up.
+ */
+const pushWeight = (n: number) => Math.max(1, n / 700);
+/** Rounds with shrinking steps that let the dots come to rest; fewer for many, or it would take too long. */
+const settleRounds = (n: number) => Math.round(Math.min(30, Math.max(8, 30 * Math.sqrt(2000 / n))));
 /** Size of the steps in a round; smaller steps make the dots calmer. */
 const stepSize = (round: number) => 1 / (1 + round / 50);
 /** When the goals change, the steps are at least as large as in this round, so that the dots follow quickly. */
@@ -41,6 +53,8 @@ const FOLLOW_ROUND = 50;
 
 /** Random triples of molecules used to judge the large-scale arrangement. */
 const TRIPLES = 20_000;
+/** Molecules whose neighbours are looked up to judge how many of them the layout shows. */
+const JUDGED = 2000;
 
 /** The pulls that serve the goals, as strong as they can be without making the dots jump. */
 export function pullsFor({ near, overall, stay }: Goals): Pulls {
@@ -53,126 +67,45 @@ export function pullsFor({ near, overall, stay }: Goals): Pulls {
   };
 }
 
-export type Neighbours = { index: Int32Array; dist2: Float64Array; k: number };
-
-/** Keep the k smallest of a stream of (distance, id) pairs, ascending. */
-function insert(dist: Float64Array, ids: Int32Array, size: number, d: number, id: number): number {
-  const k = dist.length;
-  let p = size < k ? size : k - 1;
-  while (p > 0 && dist[p - 1] > d) {
-    dist[p] = dist[p - 1];
-    ids[p] = ids[p - 1];
-    p--;
-  }
-  dist[p] = d;
-  ids[p] = id;
-  return Math.min(k, size + 1);
-}
-
-/** Fingerprints, 32 keys to a number, or null when the vectors hold more than 0 and 1. */
-function packed(vec: Int8Array, n: number, dims: number): Int32Array | null {
-  const words = Math.ceil(dims / 32);
-  const out = new Int32Array(n * words);
-  for (let i = 0; i < n; i++) {
-    for (let d = 0; d < dims; d++) {
-      const v = vec[i * dims + d];
-      if (v === 1) out[i * words + (d >> 5)] |= 1 << (d & 31);
-      else if (v !== 0) return null;
-    }
-  }
-  return out;
-}
-
-/** How many keys differ between all pairs of fingerprints: their squared Euclidean distance. */
-function distances(keys: Int32Array, n: number): Int32Array {
-  const all = new Int32Array(n * n);
-  const words = keys.length / n;
-  for (let i = 0; i < n; i++) {
-    for (let j = i + 1; j < n; j++) {
-      let s = 0;
-      for (let a = i * words, b = j * words, end = a + words; a < end; a++, b++) {
-        // Count the bits that differ.
-        let v = keys[a] ^ keys[b];
-        v -= (v >>> 1) & 0x55555555;
-        v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
-        s += Math.imul((v + (v >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24;
-      }
-      all[i * n + j] = all[j * n + i] = s;
-    }
-  }
-  return all;
-}
-
-/** Numbers added to a distance before checking whether the pair can still be among the nearest. */
-const STEP = 32;
-
-/** Exact nearest neighbours by squared Euclidean distance between int8 vectors. */
-export function nearest(vec: Int8Array, n: number, dims: number, k = Math.min(K, n - 1)): Neighbours {
-  const index = new Int32Array(n * k);
-  const dist2 = new Float64Array(n * k);
-  const dist = new Float64Array(k);
-  const ids = new Int32Array(k);
-  const keys = packed(vec, n, dims);
-  const all = keys && distances(keys, n);
-  for (let i = 0; i < n; i++) {
-    let size = 0;
-    for (let j = 0; j < n; j++) {
-      if (j === i) continue;
-      const far = size < k ? Infinity : dist[k - 1];
-      let s = 0;
-      if (all) s = all[i * n + j];
-      else {
-        // PCA puts the numbers that differ most first, so most pairs are out after a few steps.
-        for (let a = i * dims, b = j * dims, end = a + dims; a < end && s < far; ) {
-          for (const stop = Math.min(end, a + STEP); a < stop; a++, b++) {
-            const d = vec[a] - vec[b];
-            s += d * d;
-          }
-        }
-      }
-      if (s < far) size = insert(dist, ids, size, s, j);
-    }
-    index.set(ids, i * k);
-    dist2.set(dist, i * k);
-  }
-  return { index, dist2, k };
-}
-
 /** UMAP's symmetric edge weights: each point's neighbours, scaled to its own local distances. */
 function edges({ index, dist2, k }: Neighbours, n: number) {
   const target = Math.log2(k);
-  const weights = new Map<number, number>();
+  const weights = new Float64Array(n * k);
+  const gaps = new Float64Array(k);
   for (let i = 0; i < n; i++) {
-    const gap = (a: number) => Math.max(0, Math.sqrt(dist2[i * k + a]) - Math.sqrt(dist2[i * k]));
+    for (let a = 0; a < k; a++) gaps[a] = Math.max(0, Math.sqrt(dist2[i * k + a]) - Math.sqrt(dist2[i * k]));
     let lo = 0;
     let hi = Infinity;
     let sigma = 1;
     for (let t = 0; t < 40; t++) {
       let sum = 0;
-      for (let a = 0; a < k; a++) sum += Math.exp(-gap(a) / sigma);
+      for (let a = 0; a < k; a++) sum += Math.exp(-gaps[a] / sigma);
       if (sum > target) hi = sigma;
       else lo = sigma;
       sigma = hi === Infinity ? sigma * 2 : (lo + hi) / 2;
     }
-    for (let a = 0; a < k; a++) {
-      const j = index[i * k + a];
-      const w = Math.exp(-gap(a) / sigma);
-      const key = i < j ? i * n + j : j * n + i;
-      const other = weights.get(key) ?? 0;
-      weights.set(key, other + w - other * w);
+    for (let a = 0; a < k; a++) weights[i * k + a] = Math.exp(-gaps[a] / sigma);
+  }
+  const from = new Int32Array(n * k);
+  const to = new Int32Array(n * k);
+  /** Chance of using the edge in a round, as a 32-bit threshold. */
+  const chance = new Uint32Array(n * k);
+  let e = 0;
+  for (let i = 0; i < n; i++) {
+    for (let a = i * k; a < (i + 1) * k; a++) {
+      const j = index[a];
+      let w = weights[a];
+      for (let b = j * k; b < (j + 1) * k; b++) {
+        // Each is a neighbour of the other: one edge, at the turn of the first of them.
+        if (index[b] === i) w = j < i ? 0 : w + weights[b] - w * weights[b];
+      }
+      if (w === 0) continue;
+      from[e] = Math.min(i, j);
+      to[e] = Math.max(i, j);
+      chance[e++] = Math.min(4294967295, w * 4294967296);
     }
   }
-  const from = new Int32Array(weights.size);
-  const to = new Int32Array(weights.size);
-  /** Chance of using the edge in a round, as a 32-bit threshold. */
-  const chance = new Uint32Array(weights.size);
-  let e = 0;
-  for (const [key, w] of weights) {
-    from[e] = Math.floor(key / n);
-    to[e] = key % n;
-    chance[e++] = Math.min(4294967295, w * 4294967296);
-  }
-  return { from, to, chance };
+  return { from: from.subarray(0, e), to: to.subarray(0, e), chance: chance.subarray(0, e) };
 }
 
 /** Squared distance between two molecules' vectors. */
@@ -224,6 +157,7 @@ export class Arranger {
   private seed = 1;
   private readonly n: number;
   private readonly center: [number, number];
+  private readonly scale: number;
   /** Map units per layout unit. */
   private readonly unit: number;
   private readonly home: Float64Array;
@@ -242,7 +176,8 @@ export class Arranger {
     let variance = 0;
     for (let i = 0; i < n; i++) variance += ((xy[2 * i] - mx) ** 2 + (xy[2 * i + 1] - my) ** 2) / (2 * n);
     this.center = [mx, my];
-    this.unit = Math.sqrt(variance) / START_SCALE || 1;
+    this.scale = startScale(n);
+    this.unit = Math.sqrt(variance) / this.scale || 1;
     this.home = Float64Array.from(xy, (v, a) => (v - this.center[a % 2]) / this.unit);
     this.pos = this.home.slice();
     this.links = edges(neighbours, n);
@@ -266,7 +201,8 @@ export class Arranger {
     const { pos, seed } = this;
     this.pos = pos.slice();
     const step = stepSize(this.cooled);
-    for (let r = 1; r <= SETTLE_ROUNDS; r++) this.round(step * (1 - r / (SETTLE_ROUNDS + 1)));
+    const rounds = settleRounds(this.n);
+    for (let r = 1; r <= rounds; r++) this.round(step * (1 - r / (rounds + 1)));
     const out = this.places();
     this.pos = pos;
     this.seed = seed;
@@ -275,20 +211,21 @@ export class Arranger {
 
   /** Current places in map coordinates. The pulls draw the dots together, so they are spread as far as on the map again. */
   places(): Float32Array {
-    const { n, pos, center } = this;
+    const { n, pos, center, scale } = this;
     const mean = [0, 0];
     pos.forEach((v, a) => (mean[a % 2] += v / n));
     const spread = Math.sqrt(pos.reduce((s, v, a) => s + (v - mean[a % 2]) ** 2, 0) / (2 * n));
-    const unit = (this.unit * START_SCALE) / (spread || START_SCALE);
+    const unit = (this.unit * scale) / (spread || scale);
     return Float32Array.from(pos, (v, a) => center[a % 2] + (v - mean[a % 2]) * unit);
   }
 
   private round(step: number) {
-    const { n, pos, home, middle, pulls } = this;
+    const { n, pos, home, middle, pulls, scale } = this;
     const { from, to, chance } = this.links;
     const awayX = new Float64Array(PUSHES);
     const awayY = new Float64Array(PUSHES);
     const near = new Float64Array(PUSHES);
+    const weight = pushWeight(n);
     // The random numbers (xorshift32) are written out in the loop: a helper
     // function made this several times slower in Chromium.
     let seed = this.seed;
@@ -319,14 +256,14 @@ export class Arranger {
           awayX[c] = ax;
           awayY[c] = ay;
           near[c] = a;
-          sum += a;
+          sum += weight * a;
         }
         const pull = sort * q * (1 - q / sum);
         x -= pull * dx;
         y -= pull * dy;
         pos[2 * j] += pull * dx;
         pos[2 * j + 1] += pull * dy;
-        const push = sort / sum;
+        const push = (weight * sort) / sum;
         for (let c = 0; c < PUSHES; c++) {
           const p = push * near[c] * near[c];
           x += p * awayX[c];
@@ -337,9 +274,9 @@ export class Arranger {
       }
     }
     this.seed = seed;
-    const back = pulls.spring * step;
+    const back = (pulls.spring / scale) * step;
     for (let a = 0; a < 2 * n; a++) pos[a] += back * (home[a] - pos[a]);
-    const together = pulls.middle * step;
+    const together = (pulls.middle / scale) * step;
     for (let p = 0; p < middle.length; p++) {
       const i = Math.floor(p / MIDDLE);
       const j = middle[p];
@@ -353,21 +290,31 @@ export class Arranger {
   }
 }
 
-/** Share of each molecule's nearest neighbours that are also its nearest dots in ``xy``. */
+/** Share of a molecule's nearest neighbours that are also its nearest dots in ``xy``, on average over up to ``JUDGED`` molecules. */
 export function neighboursShown({ index, k }: Neighbours, xy: Float32Array): number {
   const n = xy.length / 2;
+  const judged = Math.min(n, JUDGED);
   const dist = new Float64Array(k);
   const ids = new Int32Array(k);
   let hits = 0;
-  for (let i = 0; i < n; i++) {
+  for (let a = 0; a < judged; a++) {
+    const i = Math.floor((a * n) / judged);
+    const x = xy[2 * i];
+    const y = xy[2 * i + 1];
     let size = 0;
+    let far = Infinity;
     for (let j = 0; j < n; j++) {
-      const d = (xy[2 * i] - xy[2 * j]) ** 2 + (xy[2 * i + 1] - xy[2 * j + 1]) ** 2;
-      if (j !== i && (size < k || d < dist[k - 1])) size = insert(dist, ids, size, d, j);
+      const dx = x - xy[2 * j];
+      const dy = y - xy[2 * j + 1];
+      const d = dx * dx + dy * dy;
+      if (d >= far || j === i) continue;
+      size = insert(dist, ids, size, d, j);
+      if (size === k) far = dist[k - 1];
     }
-    for (let a = 0; a < k; a++) if (index.subarray(i * k, (i + 1) * k).includes(ids[a])) hits++;
+    const own = index.subarray(i * k, (i + 1) * k);
+    for (const j of ids) if (own.includes(j)) hits++;
   }
-  return hits / (n * k);
+  return hits / (judged * k);
 }
 
 /** How far the dots are from their places ``from``: the median distance. */

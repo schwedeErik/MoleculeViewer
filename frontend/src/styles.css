@@ -908,6 +908,13 @@ input[type='checkbox'] {
   width: 90px;
 }
 
+.untangle-limit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
 /* One slider per goal, in a row of their own. */
 .untangle-goals {
   flex: 1 0 100%;

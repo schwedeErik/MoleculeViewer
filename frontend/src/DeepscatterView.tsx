@@ -24,7 +24,7 @@ import { coreBounds, loadRootTile } from './DatasetPreview';
 import type { DatasetInfo } from './types';
 import { GroupsPanel, UntanglePanel } from './untangle/UntanglePanel';
 import { loadOverview, overviewColors, type Overview } from './untangle/overview';
-import { useUntangle } from './untangle/useUntangle';
+import { LIMITS, useUntangle } from './untangle/useUntangle';
 import { loadVectorStore } from './untangle/vectorStore';
 
 export type DeepscatterViewProps = {
@@ -347,9 +347,14 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   const autoTimerRef = useRef<number | null>(null);
   /** Set once Deepscatter runs: reacts to the point under the cursor. */
   const pointUnderCursorRef = useRef<((point: Record<string, unknown> | undefined) => void) | null>(null);
-  const maxPoints = maxPointsForLodLevel(lodLevel);
+  /** Most dots that are grouped at once, and whether the map shows exactly so many instead of what Detail says. */
+  const [groupLimit, setGroupLimit] = useState(LIMITS[0]);
+  const [exact, setExact] = useState(false);
+  const maxPoints = exact ? groupLimit : maxPointsForLodLevel(lodLevel);
   const maxPointsRef = useRef(maxPoints);
   maxPointsRef.current = maxPoints;
+  const exactRef = useRef(exact);
+  exactRef.current = exact;
   const [colorBy, setColorBy] = useState<ColorBy>('groups');
   const colorByRef = useRef(colorBy);
   colorByRef.current = colorBy;
@@ -365,6 +370,8 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
     theme,
     maxRank: maxRankRef,
     budget: maxPoints,
+    exact,
+    limit: groupLimit,
     inView,
     loading: tilesLoading,
     diameter: () => pointDiameter(plotRef.current, lastAutoRef.current?.point_size),
@@ -404,10 +411,11 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       try {
         const prefs = computeAutoPrefs(plot, maxRankRef.current, pointSizeRef.current, {
           points: maxPointsRef.current,
-          sample: sampleRef.current
+          sample: sampleRef.current,
+          exact: exactRef.current
         });
         if (prefs) {
-          setInView(compactCount(prefs.in_view));
+          setInView(exactRef.current ? prefs.in_view : compactCount(prefs.in_view));
           setTilesLoading(prefs.loading);
         }
         return prefs;
@@ -424,7 +432,9 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       last &&
       drift(next.point_size, last.point_size) < 0.06 &&
       drift(next.alpha, last.alpha) < 0.1 &&
-      (next.max_points == null || last.max_points == null || drift(next.max_points, last.max_points) < 0.1)
+      (next.max_points == null ||
+        last.max_points == null ||
+        drift(next.max_points, last.max_points) < (exactRef.current ? 1e-12 : 0.1))
     ) {
       return;
     }
@@ -499,6 +509,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       setLiveIx(null);
       setInView(null);
       setTilesLoading(true);
+      setExact(false);
       setSelected(null);
       setOverview(null);
       setFocusedGroup(-1);
@@ -763,7 +774,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
     lastAutoRef.current = null;
     applyAutoDensity();
     refreshStatus();
-  }, [maxPoints, pointSize, plotReady, refreshStatus, applyAutoDensity]);
+  }, [maxPoints, exact, pointSize, plotReady, refreshStatus, applyAutoDensity]);
 
   // Recolour the map when the theme or what the colours mean changes, or a group is to stand out.
   // Under the groups of a single view it goes back to the rank (or to one colour): two sets of
@@ -962,12 +973,17 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
             max={LOD_STEP_COUNT}
             step={1}
             value={lodLevel}
-            onChange={(e) => setLodLevel(clampLodLevel(Number(e.target.value)))}
+            onChange={(e) => {
+              setExact(false);
+              setLodLevel(clampLodLevel(Number(e.target.value)));
+            }}
             {...stopMapGesture}
           />
           <span className="toolbar-value">
-            Target {formatCount(maxPoints)}
-            {inView != null && <span className="toolbar-muted">, {formatCount(inView)} in view</span>}
+            {exact ? 'Exactly' : 'Target'} {formatCount(maxPoints)}
+            {inView != null && (
+              <span className="toolbar-muted">, {exact ? inView.toLocaleString() : formatCount(inView)} in view</span>
+            )}
           </span>
         </label>
 
@@ -1185,12 +1201,17 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
           <UntanglePanel
             state={untangle.state}
             inView={inView}
+            limit={groupLimit}
+            onLimit={setGroupLimit}
+            exact={exact}
+            onExact={setExact}
             overview={shownOverview !== null}
             onShow={() => {
               clearHover();
               setPinnedGroup(-1);
               void untangle.showGroups();
             }}
+            onCancel={untangle.cancel}
             onMove={(from) => {
               clearHover();
               untangle.startMoving(from);

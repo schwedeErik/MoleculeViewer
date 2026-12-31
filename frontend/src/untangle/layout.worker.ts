@@ -1,6 +1,8 @@
 /** Finds the groups, and rearranges on request, off the main thread so the map stays responsive. */
 import { findGroups, type Groups } from './groups';
-import { Arranger, moved, nearest, neighboursShown, overallShown, pullsFor, type Goals } from './layout';
+import { Arranger, moved, neighboursShown, overallShown, pullsFor, type Goals } from './layout';
+import { alone, nearest, type Answer, type Neighbours, type Team } from './neighbours';
+import type { HelperReply, HelperRequest } from './neighbours.worker';
 
 /** Time per round, so that every round can be seen. */
 const ROUND_MS = 30;
@@ -8,8 +10,13 @@ const ROUND_MS = 30;
 const MAX_ROUNDS = 400;
 /** Measure the layout every this many rounds. */
 const COUNT_EVERY = 10;
+/** Helpers that search for neighbours together; some processors are left for the map. */
+const HELPERS = Math.min(6, Math.max(1, (navigator.hardwareConcurrency || 4) - 2));
+/** Fewer molecules than this are not worth their while. */
+const WORTH_HELP = 1000;
 
 export type WorkerRequest =
+  /** One at a time: end the worker to start another one before the answer. */
   | { id: number; type: 'groups'; n: number; dims: number; vec: Int8Array; xy: Float32Array; /** Of the view, in map units. */ width: number }
   /** Rearrange the molecules of the last ``groups`` request, from the map or from where it was stopped. */
   | { id: number; type: 'move'; from: 'map' | 'here'; goals: Goals }
@@ -44,7 +51,9 @@ export type MoveReply = {
   /** What the map shows, and the layout now; not measured every round. */
   shares: { map: Shown; now: Shown } | null;
 };
-export type WorkerReply = GroupsReply | MoveReply | { id: number; type: 'error'; error: string };
+/** Sent on the way to a ``GroupsReply``: all neighbours are known, the groups come next. */
+export type ProgressReply = { id: number; type: 'progress' };
+export type WorkerReply = GroupsReply | ProgressReply | MoveReply | { id: number; type: 'error'; error: string };
 
 let last: {
   start: (goals: Goals) => Arranger;
@@ -57,6 +66,41 @@ let timer = 0;
 /** Round in which the layout stops by itself. */
 let end = 0;
 const send = (reply: WorkerReply) => (self as unknown as Worker).postMessage(reply);
+
+let helpers: Worker[] = [];
+const team: Team = (step) => {
+  if (helpers.length === 0) {
+    helpers = Array.from({ length: HELPERS }, () => new Worker(new URL('./neighbours.worker.ts', import.meta.url), { type: 'module' }));
+  }
+  return Promise.all(
+    helpers.map(
+      (helper, part) =>
+        new Promise<Answer>((resolve, reject) => {
+          helper.onmessage = ({ data }: MessageEvent<HelperReply>) =>
+            'error' in data ? reject(new Error(data.error)) : resolve(data.answer);
+          helper.onerror = (e) => reject(new Error(e.message || 'a helper could not be started'));
+          helper.postMessage({ part, parts: helpers.length, step } satisfies HelperRequest);
+        })
+    )
+  );
+};
+
+/** False once the browser has refused to start helpers, as some do inside a worker. */
+let canHelp = true;
+
+async function findNeighbours(vec: Int8Array, n: number, dims: number): Promise<Neighbours> {
+  if (canHelp && n >= WORTH_HELP) {
+    try {
+      return await nearest(vec, n, dims, team);
+    } catch (e) {
+      console.warn('Searching without helpers', e);
+      canHelp = false;
+      for (const helper of helpers) helper.terminate();
+      helpers = [];
+    }
+  }
+  return nearest(vec, n, dims, alone());
+}
 
 function report(id: number, xy: Float32Array, done: boolean) {
   const { arranger, onMap, shown } = last!;
@@ -83,10 +127,10 @@ function round(id: number) {
   report(id, arranger.places(), false);
   // Always a pause, however short, so that a stop request can get through.
   const pause = Math.max(0, ROUND_MS - (performance.now() - start));
-  timer = self.setTimeout(() => attempt(id, () => round(id)), pause);
+  timer = self.setTimeout(() => void attempt(id, () => round(id)), pause);
 }
 
-function answer(request: WorkerRequest) {
+async function answer(request: WorkerRequest) {
   const { id } = request;
   if (request.type === 'weigh') {
     if (!last?.arranger) return;
@@ -97,7 +141,8 @@ function answer(request: WorkerRequest) {
   self.clearTimeout(timer);
   if (request.type === 'groups') {
     const { n, dims, vec, xy, width } = request;
-    const neighbours = nearest(vec, n, dims);
+    const neighbours = await findNeighbours(vec, n, dims);
+    send({ id, type: 'progress' });
     const overall = overallShown(vec, n, dims);
     const shown = (places: Float32Array) => ({
       near: neighboursShown(neighbours, places),
@@ -118,12 +163,12 @@ function answer(request: WorkerRequest) {
   }
 }
 
-function attempt(id: number, work: () => void) {
+async function attempt(id: number, work: () => void | Promise<void>) {
   try {
-    work();
+    await work();
   } catch (e) {
     send({ id, type: 'error', error: e instanceof Error ? e.message : String(e) });
   }
 }
 
-self.onmessage = ({ data }: MessageEvent<WorkerRequest>) => attempt(data.id, () => answer(data));
+self.onmessage = ({ data }: MessageEvent<WorkerRequest>) => void attempt(data.id, () => answer(data));

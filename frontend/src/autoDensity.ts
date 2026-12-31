@@ -86,6 +86,9 @@ export type AutoPrefs = {
 /** A sample of the map's points (the root tile), used to estimate what share is in view. */
 export type Sample = { x: Float32Array; y: Float32Array };
 
+/** How many molecules to show in the view: about ``points``, or exactly that many if the map has them there. */
+export type Budget = { points: number; sample: Sample | null; exact?: boolean };
+
 function numbers(col: Column): ArrayLike<number> | null {
   if (!col) return null;
   const arr = col.toArray();
@@ -103,7 +106,7 @@ export function computeAutoPrefs(
   plot: unknown,
   maxRank: number,
   sizeScale: number,
-  budget?: { points: number; sample: Sample | null }
+  budget?: Budget
 ): AutoPrefs | null {
   const r = (plot as { _renderer?: Renderer })?._renderer;
   if (!r?.zoom || !r.dataset) return null;
@@ -115,7 +118,6 @@ export function computeAutoPrefs(
   const corners = r.zoom.current_corners();
   if (!corners || !width || !height) return null;
   const { x_, y_ } = r.zoom.scales();
-  const maxIx = r.max_ix;
   const k = r.zoom.transform.k || 1;
   const dpr = window.devicePixelRatio || 1;
 
@@ -124,18 +126,20 @@ export function computeAutoPrefs(
   const ylo = Math.min(corners.y[0], corners.y[1]);
   const yhi = Math.max(corners.y[0], corners.y[1]);
 
-  const needed = r.dataset
+  const touching = r.dataset
     .map((t) => t)
-    .filter((t) => {
-      if ((t.min_ix ?? 0) > maxIx) return false;
-      const e = t.extent;
-      return !e || !(e.x[0] > xhi || e.x[1] < xlo || e.y[0] > yhi || e.y[1] < ylo);
-    });
+    .filter(({ extent: e }) => !e || !(e.x[0] > xhi || e.x[1] < xlo || e.y[0] > yhi || e.y[1] < ylo));
+  // Deepscatter's max_ix is max_points · k² / sizeAdjust².
+  const sizeAdjust = Math.exp(Math.log(k) * ZOOM_BALANCE);
+  const perPoint = (k * k) / (sizeAdjust * sizeAdjust);
+  const cut = budget?.exact ? lastRowFor(budget.points, touching, { x: [xlo, xhi], y: [ylo, yhi] }, r.max_ix) : null;
+  const maxIx = cut ?? r.max_ix;
+  const needed = touching.filter((t) => (t.min_ix ?? 0) <= maxIx);
   const tiles = needed.filter((t) => t.download_state === 'Complete');
   let candidates = 0;
   for (const t of tiles) candidates += t.record_batch.numRows;
   if (candidates === 0) return null;
-  const stride = Math.max(1, Math.ceil(candidates / MAX_INSPECTED));
+  const stride = budget?.exact ? 1 : Math.max(1, Math.ceil(candidates / MAX_INSPECTED));
 
   const cols = Math.ceil(width / CELL);
   const rows = Math.ceil(height / CELL);
@@ -185,14 +189,14 @@ export function computeAutoPrefs(
   const depth90 = (w90 * Math.PI * d * d) / 4 / (CELL * CELL);
   const opacity = Math.min(MAX_OPACITY, Math.max(MIN_OPACITY, 2 / Math.max(1e-6, depth90)));
 
-  const sizeAdjust = Math.exp(Math.log(k) * ZOOM_BALANCE);
   // gl_PointSize is in canvas pixels.
   const pointSize = (d * scale) / sizeAdjust;
 
-  const maxPoints = budget ? maxPointsFor(budget.points, budget.sample, xlo, xhi, ylo, yhi, k) : undefined;
-  // Deepscatter's max_ix follows max_points (max_points · k² / zoom_adjust²);
-  // use the one this update sets, not the current one, when inverting alpha.
-  const nextMaxIx = maxPoints != null ? (maxPoints * k * k) / (sizeAdjust * sizeAdjust) : r.max_ix;
+  let maxPoints: number | undefined;
+  if (cut !== null) maxPoints = cut / perPoint;
+  else if (budget) maxPoints = maxPointsFor(budget.points, budget.sample, xlo, xhi, ylo, yhi, k);
+  // Use the max_ix this update sets, not the current one, when inverting alpha.
+  const nextMaxIx = maxPoints != null ? maxPoints * perPoint : r.max_ix;
 
   return {
     point_size: pointSize,
@@ -201,6 +205,57 @@ export function computeAutoPrefs(
     in_view: inView,
     loading: tiles.length < needed.length
   };
+}
+
+/**
+ * The row of the load order up to which exactly ``points`` molecules lie in the view. While the
+ * loaded tiles cannot tell yet, a later row that makes Deepscatter load more of them. When the
+ * map has fewer molecules in the view, a row after all of these.
+ */
+function lastRowFor(
+  points: number,
+  /** All known tiles that touch the view. */
+  tiles: Tile[],
+  view: { x: [number, number]; y: [number, number] },
+  /** Last row drawn at present. */
+  now: number
+): number {
+  // Tiles still to load hold no rows before their first one, so up to there all molecules are known.
+  const missing = tiles.filter((t) => t.download_state !== 'Complete').map((t) => t.min_ix ?? 0);
+  const known = missing.reduce((a, b) => Math.min(a, b), Infinity);
+  const loaded = tiles
+    .filter((t) => t.download_state === 'Complete' && (t.min_ix ?? 0) < known)
+    .sort((a, b) => (a.min_ix ?? 0) - (b.min_ix ?? 0));
+  let rows: number[] = [];
+  /** Later rows are not needed: enough molecules come before. */
+  let end = known;
+  const trim = () => {
+    rows = Array.from(Float64Array.from(rows).sort().subarray(0, points));
+    end = rows[points - 1];
+  };
+  for (const t of loaded) {
+    if ((t.min_ix ?? 0) >= end) break;
+    const b = t.record_batch;
+    const xs = numbers(b.getChild('x'));
+    const ys = numbers(b.getChild('y'));
+    const ix = numbers(b.getChild('ix'));
+    if (!xs || !ys || !ix) continue;
+    for (let i = 0; i < b.numRows; i++) {
+      if (ix[i] >= end || xs[i] < view.x[0] || xs[i] > view.x[1] || ys[i] < view.y[0] || ys[i] > view.y[1]) continue;
+      rows.push(ix[i]);
+    }
+    // Not after every tile, as sorting takes longer than reading a few more rows.
+    if (rows.length > (end === known ? 1 : 2) * points) trim();
+  }
+  if (rows.length >= points) {
+    trim();
+    // A little more than the row itself, against rounding on the way to the graphics card.
+    return end + 0.25;
+  }
+  if (known === Infinity) return Math.max(now, rows.reduce((a, b) => Math.max(a, b), 0) + 1);
+  // Some are on their way already.
+  if (known <= now) return now;
+  return Math.max(known + 1, rows.length < 20 ? 4 * known : (1.1 * known * points) / rows.length);
 }
 
 /**

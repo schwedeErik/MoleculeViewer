@@ -21,6 +21,8 @@ export type Picked = {
   complete: boolean;
   /** Every molecule the map has in the view was picked: none is waiting for more detail. */
   whole: boolean;
+  /** Not a random sample of all drawn dots: they were picked from the highest-ranked ones only. */
+  top: boolean;
   /** The files hold only the first rows of the map, and the view draws more: only its first dots could be picked. */
   partly: boolean;
 };
@@ -30,9 +32,10 @@ export type VectorStore = {
   estimate(bounds: Bounds): number;
   /**
    * Up to ``limit`` of the dots drawn inside ``bounds``, which are the molecules up to row ``maxIx``
-   * of the load order: all of them, or an unbiased random sample.
+   * of the load order: all of them, or a random sample (see ``Picked.top``). Without ``maxIx``
+   * the first ``limit`` molecules there, which are the dots drawn when the map shows exactly that many.
    */
-  collect(bounds: Bounds, maxIx: number, limit: number): Promise<Picked>;
+  collect(bounds: Bounds, maxIx: number | null, limit: number): Promise<Picked>;
 };
 
 type Index = {
@@ -54,10 +57,10 @@ type Index = {
 
 type Rows = { n: number; ix: Uint32Array; rank: Uint32Array; x: Float32Array; y: Float32Array; vec: Int8Array };
 
-/** Files kept in memory (up to 270 kB each); the largest views need about 60. */
-const MAX_CACHED = 200;
-/** Most drawn dots read to pick a random sample from. */
-export const MAX_DRAWN = 20_000;
+/** Files kept in memory (up to 270 kB each); 50,000 molecules can need 300. */
+const MAX_CACHED = 600;
+/** At least this many drawn dots of a ranked order are read to pick a random sample from. */
+const POOL = 20_000;
 
 function decode(raw: Uint8Array, { dims, bits }: Index, url: string): Rows {
   const magic = String.fromCharCode(raw[0], raw[1], raw[2], raw[3]);
@@ -131,9 +134,11 @@ function createStore(indexUrl: string, index: Index): VectorStore {
       return (sum * total) / count;
     },
 
-    async collect(b, maxIx, limit) {
+    async collect(b, lastRow, limit) {
+      const first = lastRow === null;
+      const maxIx = lastRow ?? Infinity;
       // The first rows of a shuffled order are a random sample already; of a ranked one, all drawn dots are needed to pick one.
-      const enough = index.order === 'shuffled' ? limit : Math.max(limit, MAX_DRAWN);
+      const enough = first || index.order === 'shuffled' ? limit : Math.max(limit, POOL);
       // Nodes touching the view, earliest rows first.
       const inView = index.nodes.map((node, i) => ({ i, first: node[4] })).filter(({ i }) => overlap(i, b) >= 0);
       const todo = inView.filter(({ first }) => first <= maxIx).sort((p, q) => p.first - q.first);
@@ -163,8 +168,10 @@ function createStore(indexUrl: string, index: Index): VectorStore {
         if (found >= enough) break;
         target = found >= 20 ? known * (enough / found) * 1.1 : known * 6;
       }
-      const partly = count < total && maxIx >= count;
-      const complete = !partly && next >= todo.length && hits.length <= limit;
+      const all = next >= todo.length && hits.length <= limit;
+      const partly = count < total && (first ? hits.length < limit : maxIx >= count);
+      const complete = !partly && (first || all);
+      const top = index.order === 'ranked' && !complete && (partly || next < todo.length || hits.length > enough);
       hits.sort((p, q) => p.ix - q.ix);
       if (enough > limit && hits.length > limit) {
         const drawn = hits.slice(0, enough).map((hit) => ({ hit, lot: lot(hit.rows.rank[hit.row]) }));
@@ -178,7 +185,8 @@ function createStore(indexUrl: string, index: Index): VectorStore {
         xy: new Float32Array(2 * n),
         vec: new Int8Array(n * dims),
         complete,
-        whole: complete && !hidden && count === total,
+        whole: all && !hidden && count === total,
+        top,
         partly
       };
       for (let i = 0; i < n; i++) {
