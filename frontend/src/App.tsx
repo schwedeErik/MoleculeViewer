@@ -162,9 +162,9 @@ function AppScreens({ onOpenExplainer }: { onOpenExplainer: () => void }) {
         </div>
         <h1 className="start-title">Maps of chemical space</h1>
         <p className="start-lede">
-          Each point is a molecule, placed near similar ones: their MoLFormer embeddings or MACCS
-          fingerprints, projected to 2D with UMAP. A small part loads first and zooming in adds more, so
-          the overview stays readable from millions of points down to single structures.
+          Each point is a molecule, placed near similar ones: their MoLFormer embeddings are projected
+          to 2D with UMAP. A small part loads first and zooming in adds more, so the overview stays
+          readable from millions of points down to single structures.
         </p>
         <button type="button" className="start-tour" onClick={onOpenExplainer}>
           <span className="start-tour-molecule" aria-hidden>

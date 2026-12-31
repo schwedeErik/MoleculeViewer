@@ -18,12 +18,12 @@
     "deepscatter_orders": ["ranked", "shuffled"]
   },
   {
-    "id": 2,
-    "slug": "chembl13m",
-    "name": "ChEMBL (~1.4M)",
-    "embedding_method": "maccs",
-    "embedding_dim": 167,
-    "molecule_count": 1358976,
-    "deepscatter_orders": ["ranked"]
+    "id": 7,
+    "slug": "chembl_mf_groups",
+    "name": "ChEMBL 2.3M (MoLFormer)",
+    "embedding_method": "molformer",
+    "embedding_dim": 768,
+    "molecule_count": 2332202,
+    "deepscatter_orders": ["ranked", "shuffled"]
   }
 ]

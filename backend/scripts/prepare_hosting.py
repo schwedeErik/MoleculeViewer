@@ -23,14 +23,16 @@ ROOT = Path(__file__).resolve().parents[2]
 MAPS = {
     "pubchem9m_molformer": ROOT / "data/maps/pubchem9m_molformer/app",
     "zinc250k_mf": ROOT / "data/maps/zinc250k_mf/app",
-    "chembl13m": ROOT / "frontend/public/deepscatter/chembl13m",
+    "chembl_mf_groups": ROOT / "data/maps/chembl_mf_groups/app",
 }
 #: Project with the manifests, the tiles and everything not listed below.
 MAIN = "chemmaps-maps"
-#: Parts that have a project of their own, as they have almost as many files as fit into one.
+#: Parts in other projects: these have almost as many files as fit into one.
 APART = {
     ("pubchem9m_molformer", "near"): "chemmaps-pubchem-lists",
     ("pubchem9m_molformer", "vectors"): "chemmaps-pubchem-vectors",
+    ("chembl_mf_groups", "near"): "chemmaps-chembl-details",
+    ("chembl_mf_groups", "vectors"): "chemmaps-chembl-details",
 }
 #: Parts that the app reads, and the entries of a manifest that point to them.
 STORES = {"smiles": "smiles_store", "vectors": "vector_store", "groups": "group_store", "near": "neighbour_store"}
