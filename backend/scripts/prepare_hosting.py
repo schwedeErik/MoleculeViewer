@@ -7,7 +7,8 @@ the files are spread over several projects, and the manifests of the maps say wh
     python -m scripts.prepare_hosting ../data/hosted
 
 writes one folder per project (with hard links, so they take no space) and prints the commands that
-upload them. The frontend finds the maps through ``VITE_DATA_URL`` and lists those of
+upload them (without ``--force``, wrangler makes a Worker with another address instead of a Pages project).
+The frontend finds the maps through ``VITE_DATA_URL`` and lists those of
 ``frontend/src/hostedDatasets.json``.
 """
 
@@ -100,7 +101,7 @@ def main() -> None:
         raise SystemExit(f"{args.out} exists already; remove it first")
     for project, (files, total) in prepare(args.out, args.url).items():
         print(f"# {files:,} files, {total / 1e6:,.0f} MB")
-        print(f"npx wrangler pages project create {project} --production-branch main")
+        print(f"npx wrangler pages project create {project} --production-branch main --force  # once")
         print(f"npx wrangler pages deploy {args.out / project} --project-name {project} --branch main")
 
 
