@@ -10,7 +10,7 @@
  * layout starts from the map, and a spring pulls every dot back towards its
  * place there. Pure functions, run in layout.worker.ts.
  */
-import { Member, insert, type Neighbours } from './neighbours';
+import { between, insert, type Neighbours } from './neighbours';
 
 /**
  * Standard deviation of the start layout for ``n`` molecules. In a wider one the neighbours sort
@@ -122,7 +122,7 @@ function dice(n: number, seed: number) {
 /** For each molecule ``MIDDLE`` partners, each the second most similar of a few random ones. */
 export function midNear(vec: Int8Array, n: number, dims: number): Int32Array {
   const roll = dice(n, 7);
-  const apart = Member.between(vec, n, dims);
+  const apart = between(vec, n, dims);
   const pairs = new Int32Array(n * MIDDLE);
   const dist = new Float64Array(2);
   const ids = new Int32Array(2);
@@ -335,7 +335,7 @@ export function moved(from: Float32Array, xy: Float32Array): number {
  */
 export function overallShown(vec: Int8Array, n: number, dims: number): (xy: Float32Array) => number {
   const roll = dice(n, 11);
-  const apart = Member.between(vec, n, dims);
+  const apart = between(vec, n, dims);
   const triples: [number, number, number][] = [];
   while (triples.length < TRIPLES) {
     const [i, j, k] = [roll(), roll(), roll()];
