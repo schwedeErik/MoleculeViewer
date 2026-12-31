@@ -1,34 +1,50 @@
 """Write small vector files for the viewer's "Show similar groups" feature.
 
-The viewer groups the molecules on screen by their high-dimensional vectors. Shipping the full embeddings is too much (768 x float16 = 1.5 kB per
-molecule), and the Deepscatter tiles hold up to 50,000 rows each, so one
-close-up would pull many megabytes. This script writes a separate, finer
-quadtree that is cheap to read for any view:
+The viewer groups the molecules on screen by their high-dimensional vectors. Shipping
+full embeddings is too much (768 x float16 = 1.5 kB per molecule), and the Deepscatter
+tiles hold up to 50,000 rows each, so one close-up would pull many megabytes. This
+script writes separate, finer quadtrees that are cheap to read for any view.
 
-* each vector is reduced to ``--dims`` numbers with PCA and stored as int8
-  (one scale for all numbers, so squared differences are plain integers);
-* molecules are taken in shuffled order. A node keeps the first ``--cap`` rows
-  of its square and passes the rest on to its four children. Reading a view's
-  nodes top-down therefore gives an unbiased random sample first, and every
-  molecule once the leaves are reached.
+The vectors come from what the map has:
+
+* ``embeddings/`` (MoLFormer maps): reduced to ``--dims`` numbers with PCA and stored
+  as int8, with one scale for all numbers, so squared differences are plain integers.
+  On 48 views, 256 numbers kept 96 % of the 15 nearest neighbours and gave groups as
+  close to those of the full embeddings as Leiden's own variation allows; 64 kept 77 %
+  and changed the groups;
+* otherwise MACCS fingerprints, computed from ``smiles/``: 166 yes/no keys, one bit
+  each. The number of keys that differ is the squared Euclidean distance the thesis
+  maps were laid out with. On 24 views of ZINC 250k, Tanimoto gave practically the
+  same neighbours (24.8 % shared with ECFP4 instead of 24.9 %).
+
+Each load order of the map (``ranked``, ``shuffled``) gets its own tree. A node keeps
+the first ``--cap`` rows of its square in that order and passes the rest on to its four
+children. The map draws molecules in the same order up to some row, so the viewer finds
+exactly the dots it shows by reading a view's nodes top-down until that row.
 
 Each row carries its own position and rank, so the browser needs nothing from
 the map tiles: ``rank`` is the key of the SMILES store.
 
-Files (``vectors/<z>/<x>/<y>.vt.gz``), before gzip, little-endian::
+Files (``vectors/<order>/<z>/<x>/<y>.vt.gz``), before gzip, little-endian::
 
     b"VTL1" | u32 n | u32 dims | ix u32[n] | rank u32[n] | x f32[n] | y f32[n] |
-    int8[dims][n]   (all first numbers, then all second numbers, ...)
+    int8[dims][n]           (``bits`` 8: all first numbers, then all second numbers, ...)
+    u8[dims][ceil(n / 8)]   (``bits`` 1: the same, eight molecules per byte, lowest bit first)
 
-``ix`` is the position in the shuffled order and ascends within a file.
-``vectors/index.json`` lists every node as ``[z, x, y, n, first_ix]`` together
+``ix`` is the row in the load order and ascends within a file.
+``vectors/<order>/index.json`` lists every node as ``[z, x, y, n, first_ix]`` together
 with the square the tree divides. The tile manifests get a ``vector_store`` entry
 that points to it.
 
-Needs a compact map (``ctile-v1``) with a shuffled order and its embedding
-store. Run from ``backend/``:
+Needs a compact map (``ctile-v1``) with ``embeddings/`` or ``smiles/``. Fingerprints take
+about 2.5 ms per molecule and core: a minute for ZINC 250k, 10 for ChEMBL, 5 core hours
+for PubChem (use benchmark/slurm/vectors.slurm). ``--rows`` covers only the first rows of
+the ranked order: all dots of views that need no more rows, and the highest-ranked dots of
+closer views. Run from ``backend/``:
 
     python -m scripts.build_vector_tiles ../data/maps/chembl_mf/app
+    python -m scripts.build_vector_tiles ../frontend/public/deepscatter/zinc250k
+    python -m scripts.build_vector_tiles ../frontend/public/deepscatter/pubchem9m --rows 1000000
 """
 
 from __future__ import annotations
@@ -36,11 +52,12 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import os
 import shutil
 import struct
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -49,6 +66,8 @@ FORMAT = "vtile-v1"
 MAGIC = b"VTL1"
 Q16_MAX = 65535
 MAX_DEPTH = 24
+ORDERS = ("ranked", "shuffled")
+MACCS_KEYS = 166
 
 
 def read_compact_tile(path: Path) -> dict[str, np.ndarray]:
@@ -86,15 +105,15 @@ def read_compact_tile(path: Path) -> dict[str, np.ndarray]:
     return out
 
 
-def load_shuffled(order_dir: Path) -> tuple[np.ndarray, np.ndarray]:
-    """Positions (n x 2) and ranks, both in shuffled order."""
+def load_order(order_dir: Path) -> tuple[np.ndarray, np.ndarray]:
+    """Positions (n x 2) and ranks, both in load order."""
     tiles = [read_compact_tile(f) for f in sorted(order_dir.rglob("*.ctile.gz"))]
     if not tiles:
         raise SystemExit(f"no compact tiles in {order_dir}")
     ix = np.concatenate([t["ix"] for t in tiles]).astype(np.int64)
     n = len(ix)
     if not np.array_equal(np.sort(ix), np.arange(n)):
-        raise SystemExit("shuffled tiles do not hold each row exactly once")
+        raise SystemExit(f"{order_dir}: tiles do not hold each row exactly once")
     xy, rank = np.empty((n, 2), np.float32), np.empty(n, np.int64)
     xy[ix, 0] = np.concatenate([t["x"] for t in tiles])
     xy[ix, 1] = np.concatenate([t["y"] for t in tiles])
@@ -138,6 +157,42 @@ def encode_vectors(emb: Embeddings, dims: int, sample_chunks: int) -> tuple[np.n
     return codes, float(values[::-1][:dims].sum() / values.sum())
 
 
+def _maccs_chunk(path: Path, smiles_field: int) -> np.ndarray:
+    """Packed MACCS keys of one SMILES chunk; molecules RDKit cannot read get no keys."""
+    from rdkit import Chem, DataStructs, RDLogger
+    from rdkit.Chem import rdMolDescriptors
+
+    RDLogger.DisableLog("rdApp.*")
+    lines = gzip.decompress(path.read_bytes()).decode().rstrip("\n").split("\n")
+    keys = np.zeros((len(lines), MACCS_KEYS + 1), np.uint8)
+    for i, line in enumerate(lines):
+        mol = Chem.MolFromSmiles(line.split("\t")[smiles_field])
+        if mol is not None:
+            DataStructs.ConvertToNumpyArray(rdMolDescriptors.GetMACCSKeysFingerprint(mol), keys[i])
+    return np.packbits(keys[:, 1:], axis=1, bitorder="little")  # RDKit's key 0 is unused
+
+
+def fingerprints(root: Path, workers: int, last_rank: int) -> tuple[np.ndarray, int]:
+    """Packed MACCS keys of the molecules up to ``last_rank`` in rank order, and the first rank."""
+    index = json.loads((root / "index.json").read_text())
+    if index["key"] != "rank":
+        raise SystemExit("SMILES store must be keyed by rank")
+    paths = [root / index["path"].replace("{chunk}", str(c)) for c in range(index["chunks"])]
+    count = last_rank - index["base"] + 1
+    paths = paths[: -(-count // index["chunk_size"])]
+    field = index.get("fields", ["smiles"]).index("smiles")
+    done, start = [], time.time()
+    with ProcessPoolExecutor(workers) as pool:
+        for keys in pool.map(_maccs_chunk, paths, [field] * len(paths)):
+            done.append(keys)
+            if len(done) % 100 == 0:
+                print(f"  {len(done):,} of {len(paths):,} chunks ({time.time() - start:.0f}s)", flush=True)
+    keys = np.concatenate(done)[:count]
+    if len(keys) != count:
+        raise SystemExit(f"SMILES store holds {len(keys):,} molecules, not {count:,}")
+    return keys, index["base"]
+
+
 def build_tree(xy: np.ndarray, cap: int):
     """Yield (z, x, y, rows) with rows ascending; the square covers all points."""
     lo = xy.min(0).astype(np.float64)
@@ -161,74 +216,105 @@ def build_tree(xy: np.ndarray, cap: int):
     return nodes, lo, side
 
 
-def encode_file(rows: np.ndarray, xy: np.ndarray, rank: np.ndarray, vec: np.ndarray) -> bytes:
+def encode_file(rows: np.ndarray, xy: np.ndarray, rank: np.ndarray, vec: np.ndarray, dims: int, bits: int) -> bytes:
+    if bits == 1:
+        columns = np.packbits(np.unpackbits(vec, axis=1, count=dims, bitorder="little").T, axis=1, bitorder="little")
+    else:
+        columns = vec.T
     return gzip.compress(
         MAGIC
-        + struct.pack("<II", len(rows), vec.shape[1])
+        + struct.pack("<II", len(rows), dims)
         + rows.astype("<u4").tobytes()
         + rank.astype("<u4").tobytes()
         + xy[:, 0].astype("<f4").tobytes()
         + xy[:, 1].astype("<f4").tobytes()
-        + vec.T.tobytes(),
+        + columns.tobytes(),
         compresslevel=6,
         mtime=0,
     )
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("map", type=Path, help="map folder with shuffled/, embeddings/ and smiles/")
-    ap.add_argument("--dims", type=int, default=64)
-    ap.add_argument("--cap", type=int, default=1000, help="molecules per file")
-    ap.add_argument("--sample-chunks", type=int, default=24, help="embedding chunks used to fit the PCA")
-    args = ap.parse_args(argv)
-    start = time.time()
-
-    xy, rank = load_shuffled(args.map / "shuffled")
-    emb = Embeddings(args.map / "embeddings")
-    row = rank - emb.index["base"]
-    if len(row) != emb.index["count"] or row.min() < 0 or row.max() >= emb.index["count"]:
-        raise SystemExit("map tiles and embedding store do not hold the same molecules")
-    codes, kept = encode_vectors(emb, args.dims, args.sample_chunks)
-    print(f"{len(xy):,} molecules, {args.dims} numbers keep {kept:.0%} of the variance ({time.time() - start:.0f}s)")
-
-    nodes, lo, side = build_tree(xy, args.cap)
-    out, tmp = args.map / "vectors", args.map / "vectors.partial"
-    if tmp.exists():
-        shutil.rmtree(tmp)
+def write_tree(
+    out: Path, order: str, total: int, xy: np.ndarray, rank: np.ndarray, vec: np.ndarray, info: dict, cap: int
+) -> str:
+    """Write the tree of one load order; ``vec`` holds the vectors in that order. Returns a summary."""
+    nodes, lo, side = build_tree(xy, cap)
     for z, x in {(z, x) for z, x, _, _ in nodes}:
-        (tmp / str(z) / str(x)).mkdir(parents=True, exist_ok=True)
+        (out / str(z) / str(x)).mkdir(parents=True, exist_ok=True)
 
     def write(node) -> int:
         z, x, y, rows = node
-        data = encode_file(rows, xy[rows], rank[rows], codes[row[rows]])
-        (tmp / str(z) / str(x) / f"{y}.vt.gz").write_bytes(data)
+        data = encode_file(rows, xy[rows], rank[rows], vec[rows], info["dims"], info["bits"])
+        (out / str(z) / str(x) / f"{y}.vt.gz").write_bytes(data)
         return len(data)
 
     with ThreadPoolExecutor(4) as pool:
-        total = sum(pool.map(write, nodes))
+        size = sum(pool.map(write, nodes))
     index = {
         "format": FORMAT,
+        "order": order,
         "count": len(xy),
-        "dims": args.dims,
+        "total": total,  # molecules on the map; more than count with --rows
+        **info,
         "path": "{z}/{x}/{y}.vt.gz",
         "origin": [float(lo[0]), float(lo[1])],
         "side": side,
-        "variance_kept": round(kept, 4),
         "nodes": [[z, x, y, len(rows), int(rows[0])] for z, x, y, rows in nodes],
     }
-    (tmp / "index.json").write_text(json.dumps(index, separators=(",", ":")))
+    (out / "index.json").write_text(json.dumps(index, separators=(",", ":")))
+    return f"{order}: {len(nodes):,} files, {size / 1e6:.0f} MB"
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("map", type=Path, help="map folder with ranked/ or shuffled/, and embeddings/ or smiles/")
+    ap.add_argument("--dims", type=int, default=256, help="numbers kept of an embedding")
+    ap.add_argument("--cap", type=int, default=1000, help="molecules per file")
+    ap.add_argument("--rows", type=int, help="only the first rows of the ranked order")
+    ap.add_argument("--sample-chunks", type=int, default=24, help="embedding chunks used to fit the PCA")
+    ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2), help="processes for fingerprints")
+    args = ap.parse_args(argv)
+    start = time.time()
+
+    orders = {o: load_order(args.map / o) for o in ORDERS if (args.map / o / "manifest.json").exists()}
+    if not orders:
+        raise SystemExit(f"no ranked/ or shuffled/ tiles in {args.map}")
+    total = len(next(iter(orders.values()))[1])
+    if args.rows and args.rows < total:
+        if "ranked" not in orders:
+            raise SystemExit("--rows needs ranked/ tiles")
+        xy, rank = orders["ranked"]
+        orders = {"ranked": (xy[: args.rows], rank[: args.rows])}
+    if (args.map / "embeddings").exists():
+        emb = Embeddings(args.map / "embeddings")
+        codes, kept = encode_vectors(emb, args.dims, args.sample_chunks)
+        base = emb.index["base"]
+        info = {"vectors": "pca", "bits": 8, "dims": args.dims, "variance_kept": round(kept, 4)}
+        print(f"{len(codes):,} molecules, {args.dims} numbers keep {kept:.0%} of the variance ({time.time() - start:.0f}s)")
+    else:
+        last_rank = max(int(rank.max()) for _, rank in orders.values())
+        codes, base = fingerprints(args.map / "smiles", args.workers, last_rank)
+        info = {"vectors": "maccs", "bits": 1, "dims": MACCS_KEYS}
+        empty = int((~codes.any(axis=1)).sum())
+        print(f"{len(codes):,} fingerprints, {empty:,} of them empty ({time.time() - start:.0f}s)")
+
+    out, tmp = args.map / "vectors", args.map / "vectors.partial"
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    for order, (xy, rank) in orders.items():
+        row = rank - base
+        if (len(row) != len(codes) and not args.rows) or row.min() < 0 or row.max() >= len(codes):
+            raise SystemExit(f"{order}/ and the vectors do not hold the same molecules")
+        print(write_tree(tmp / order, order, total, xy, rank, codes[row], info, args.cap), f"({time.time() - start:.0f}s)", flush=True)
     if out.exists():
         shutil.rmtree(out)
     tmp.rename(out)
     # Tell the viewer where to find them, as compact_deepscatter_tiles.py does for the SMILES store.
-    for order in ("ranked", "shuffled"):
+    for order in orders:
         manifest = args.map / order / "manifest.json"
-        if manifest.exists():
-            content = json.loads(manifest.read_text())
-            content["vector_store"] = "../vectors/index.json"
-            manifest.write_text(json.dumps(content, indent=2) + "\n")
-    print(f"{len(nodes):,} files, {total / 1e6:.0f} MB in {out} ({time.time() - start:.0f}s)")
+        content = json.loads(manifest.read_text())
+        content["vector_store"] = f"../vectors/{order}/index.json"
+        manifest.write_text(json.dumps(content, indent=2) + "\n")
     return 0
 
 

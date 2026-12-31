@@ -6,12 +6,12 @@ import { BALANCED, type Goals } from './layout';
 import LayoutWorker from './layout.worker?worker';
 import type { GroupsReply, MoveReply, WorkerReply, WorkerRequest } from './layout.worker';
 import { UntangleOverlay, readMapView } from './overlay';
-import type { Bounds, Picked, VectorStore } from './vectorStore';
+import { MAX_DRAWN, type Bounds, type Picked, type VectorStore } from './vectorStore';
 
 /** Most molecules grouped at once; a fuller view uses a random sample of this size. */
 export const MAX_POINTS = 2000;
-/** Above this many molecules in view the sample is too thin to show much. */
-export const MAX_IN_VIEW = 20_000;
+/** Above this many dots in view the sample is too thin to show much. */
+export const MAX_IN_VIEW = MAX_DRAWN;
 const MIN_POINTS = 30;
 /** Wait this long after the last pan or zoom before reacting to the new view. */
 const SETTLE_MS = 250;
@@ -20,16 +20,20 @@ const SETTLE_MS = 250;
 export type GroupInfo = { size: number; rank: number; color: number; similar: number[] };
 
 export type UntangleState = {
-  /** Null when this map has no vectors. */
-  inView: number | null;
+  /** This map has vectors. */
+  available: boolean;
   phase: 'off' | 'working' | 'on' | 'returning';
   /** The view has moved on since it was grouped. */
   stale: boolean;
   error: string | null;
   result: {
     shown: number;
-    /** All molecules in view were used, not a sample. */
+    /** All dots in view were used, not a sample. */
     complete: boolean;
+    /** No more molecules appear in view with more detail. */
+    whole: boolean;
+    /** Only the first dots of the view have vectors. */
+    partly: boolean;
     /** All groups, largest first. */
     groups: GroupInfo[];
     loadMs: number;
@@ -50,7 +54,7 @@ export type UntangleState = {
 export type GroupedPoint = { rank: number; x: number; y: number };
 
 const IDLE: UntangleState = {
-  inView: null,
+  available: false,
   phase: 'off',
   stale: false,
   error: null,
@@ -83,6 +87,9 @@ export function useUntangle({
   host,
   theme,
   maxRank,
+  budget,
+  inView,
+  loading,
   diameter
 }: {
   plot: RefObject<unknown>;
@@ -90,6 +97,12 @@ export function useUntangle({
   host: RefObject<HTMLElement | null>;
   theme: Theme;
   maxRank: RefObject<number>;
+  /** How many dots the map aims to draw in a view, from its detail slider. */
+  budget: number;
+  /** How many it draws in this view; null when not known yet. */
+  inView: number | null;
+  /** Tiles of this view are still on their way, so ``inView`` is too low. */
+  loading: boolean;
   /** Base point diameter of the map in CSS pixels. */
   diameter: () => number;
 }) {
@@ -99,7 +112,7 @@ export function useUntangle({
   const worker = useRef<Worker | null>(null);
   /** Goes up whenever running work should be dropped. */
   const run = useRef(0);
-  const current = useRef<{ points: Picked; group: Int32Array; colors: number[]; bounds: Bounds } | null>(null);
+  const current = useRef<{ points: Picked; group: Int32Array; colors: number[]; bounds: Bounds; budget: number } | null>(null);
   const pinned = useRef(-1);
   const settle = useRef<number | undefined>(undefined);
   /** Slider that shows the place in the movement; set directly, not through React, as it changes every frame. */
@@ -109,6 +122,12 @@ export function useUntangle({
   const active = useRef(false);
   const diameterRef = useRef(diameter);
   diameterRef.current = diameter;
+  const budgetRef = useRef(budget);
+  budgetRef.current = budget;
+  const inViewRef = useRef(inView);
+  inViewRef.current = inView;
+  const loadingRef = useRef(loading);
+  loadingRef.current = loading;
 
   const patch = useCallback((next: Partial<UntangleState>) => setState((s) => ({ ...s, ...next })), []);
 
@@ -127,7 +146,7 @@ export function useUntangle({
     (next: VectorStore | null) => {
       drop();
       store.current = next;
-      setState({ ...IDLE, goals: goals.current });
+      setState({ ...IDLE, available: next !== null, goals: goals.current });
     },
     [drop]
   );
@@ -146,24 +165,31 @@ export function useUntangle({
     });
   }, []);
 
-  /** Call on every pan and zoom step. */
+  /** Call on every pan and zoom step, and when the detail changes. */
   const onViewChange = useCallback(() => {
     window.clearTimeout(settle.current);
     settle.current = window.setTimeout(() => {
       const view = readMapView(plot.current);
       if (!view || !store.current) return;
-      const inView = store.current.estimate(view.bounds);
       const from = current.current;
+      const budget = budgetRef.current;
       const stale =
         from !== null &&
         (shared(view.bounds, from.bounds) < 0.75 * area(view.bounds) ||
-          // Zoomed into a sample: there are more molecules here than it shows.
-          (!from.points.complete && area(view.bounds) < 0.4 * area(from.bounds)));
-      patch({ inView, stale });
+          // Zoomed in, and there are more molecules here than were grouped.
+          (!from.points.whole && area(view.bounds) < 0.4 * area(from.bounds)) ||
+          // The detail slider now draws other dots than were grouped.
+          (budget !== from.budget && store.current.estimate(view.bounds) > Math.min(budget, from.budget)));
+      patch({ stale, error: null }); // an error was about the earlier view
       // Fetch ahead so the button answers quickly.
-      if (inView <= MAX_IN_VIEW) store.current.collect(view.bounds, MAX_POINTS).catch(() => {});
+      if (!loadingRef.current && (inViewRef.current ?? Infinity) <= MAX_IN_VIEW) {
+        store.current.collect(view.bounds, view.maxIx, MAX_POINTS).catch(() => {});
+      }
     }, SETTLE_MS);
   }, [patch, plot]);
+
+  // The count follows the detail slider a moment later, and it decides whether to fetch ahead.
+  useEffect(onViewChange, [budget, inView, loading, onViewChange]);
 
   /** Colour the molecules in view by group, in place. */
   const showGroups = useCallback(async () => {
@@ -171,12 +197,15 @@ export function useUntangle({
     const el = host.current;
     if (!view || !el || !store.current) return;
     const id = ++run.current;
+    const budget = budgetRef.current;
     patch({ phase: 'working', error: null });
     try {
       const t0 = performance.now();
-      const points = await store.current.collect(view.bounds, MAX_POINTS);
+      const points = await store.current.collect(view.bounds, view.maxIx, MAX_POINTS);
       if (id !== run.current) return;
-      if (points.n < MIN_POINTS) throw new Error('Too few molecules in view to group.');
+      if (points.n < MIN_POINTS) {
+        throw new Error(points.partly ? 'Too few dots here have fingerprints yet: zoom out a little.' : 'Too few dots in view to group.');
+      }
       const t1 = performance.now();
       const { n, dims, vec, xy } = points;
       const reply = await ask<GroupsReply>({ id, type: 'groups', n, dims, vec, xy, width: view.bounds.x[1] - view.bounds.x[0] });
@@ -196,7 +225,7 @@ export function useUntangle({
       const most = Math.max(...count);
       pinned.current = 2 * most > count.reduce((a, b) => a + b, 0) ? count.indexOf(most) : -1;
 
-      current.current = { points, group: groups.of, colors, bounds: view.bounds };
+      current.current = { points, group: groups.of, colors, bounds: view.bounds, budget };
       overlay.current ??= new UntangleOverlay(
         el,
         () => readMapView(plot.current),
@@ -228,6 +257,8 @@ export function useUntangle({
         result: {
           shown: n,
           complete: points.complete,
+          whole: points.whole,
+          partly: points.partly,
           groups: groups.sizes.map((size, g) => ({
             size,
             rank: points.rank[groups.typical[g]],

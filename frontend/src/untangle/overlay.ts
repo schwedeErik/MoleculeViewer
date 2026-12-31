@@ -13,6 +13,7 @@ import type { Bounds } from './vectorStore';
 /* Deepscatter internals used here (not part of its typed API). */
 type Renderer = {
   canvas?: HTMLCanvasElement;
+  max_ix: number;
   width: number;
   height: number;
   zoom?: {
@@ -30,17 +31,20 @@ export type MapView = {
   tx: number;
   ty: number;
   bounds: Bounds;
+  /** Molecules are drawn up to this row of the load order. */
+  maxIx: number;
 };
 
 const ordered = ([a, b]: [number, number]): [number, number] => (a <= b ? [a, b] : [b, a]);
 
 export function readMapView(plot: unknown): MapView | null {
-  const zoom = (plot as { _renderer?: Renderer } | null)?._renderer?.zoom;
+  const renderer = (plot as { _renderer?: Renderer } | null)?._renderer;
+  const zoom = renderer?.zoom;
   const corners = zoom?.current_corners();
-  if (!zoom || !corners) return null;
+  if (!renderer || !zoom || !corners) return null;
   const { x_, y_ } = zoom.scales();
   const { k, x, y } = zoom.transform;
-  return { toX: x_, toY: y_, k, tx: x, ty: y, bounds: { x: ordered(corners.x), y: ordered(corners.y) } };
+  return { toX: x_, toY: y_, k, tx: x, ty: y, bounds: { x: ordered(corners.x), y: ordered(corners.y) }, maxIx: renderer.max_ix };
 }
 
 export type OverlayPoints = {

@@ -228,15 +228,24 @@ Pushing to that branch redeploys the site. To ship frontend changes from `main`,
 
 ## Similar groups (prototype)
 
-A 2D map cannot keep all similar molecules together. **Show similar groups** marks which molecules on screen (at most 2,000) really belong together, using their embedding vectors. The dots stay where they are and are coloured softly by group, with a typical structure for the largest ones; pointing at a dot makes its group stand out, together with the groups most similar to it (fainter), and clicking keeps it and shows the typical structures of these groups. Which groups are similar comes from the vectors, not from the map, where groups side by side may be unrelated. *Move similar ones together* rearranges them as an option: the layout runs live, round by round, until you press *Stop* (or 400 rounds are done), *Continue* adds more rounds, and a slider replays the movement group by group. Three sliders set what matters more, and the dots follow while you drag: similar molecules side by side, groups arranged by similarity (using the mid-near pairs of PaCMAP), or dots that stay near their place on the map. The goals compete, so only the differences between the sliders count; next to each one stands how well its goal is met. It runs entirely in the browser.
+A 2D map cannot keep all similar molecules together. **Show similar groups** marks which molecules on screen really belong together, using their embedding vectors or, on the maps built from MACCS, their fingerprints. It uses the dots the map draws in the view: zoom in or lower *Detail* until at most 20,000 are left, of which up to 2,000 are taken at random. The dots stay where they are and are coloured softly by group, with a typical structure for the largest ones; pointing at a dot makes its group stand out, together with the groups most similar to it (fainter), and clicking keeps it and shows the typical structures of these groups. Which groups are similar comes from the vectors, not from the map, where groups side by side may be unrelated. *Move similar ones together* rearranges them as an option: the layout runs live, round by round, until you press *Stop* (or 400 rounds are done), *Continue* adds more rounds, and a slider replays the movement group by group. Three sliders set what matters more, and the dots follow while you drag: similar molecules side by side, groups arranged by similarity (using the mid-near pairs of PaCMAP), or dots that stay near their place on the map. The goals compete, so only the differences between the sliders count; next to each one stands how well its goal is met. It runs entirely in the browser.
 
 It appears for maps that have small vector files next to their tiles:
 
 ```bash
 cd backend
-python -m scripts.build_vector_tiles ../data/maps/chembl_mf/app   # needs shuffled/ and embeddings/
+python -m scripts.build_vector_tiles ../data/maps/chembl_mf/app                  # from embeddings/
+python -m scripts.build_vector_tiles ../frontend/public/deepscatter/zinc250k     # without them: MACCS from smiles/
 cd ../frontend && npm run dev:static                              # lists the maps in data/maps as well
 ```
+
+Embeddings are reduced to 256 numbers with PCA (`--dims`), one byte each, which gave practically the same groups as all 768; with 64 the groups changed. The 2.3 million molecules of ChEMBL (MoLFormer) take about a minute and 815 MB for both load orders. Fingerprints take about a minute for ZINC 250k and ten for ChEMBL. PubChem's 9 million take about 5 core hours, so either cover only its first million (about 10 minutes):
+
+```bash
+python -m scripts.build_vector_tiles ../frontend/public/deepscatter/pubchem9m --rows 1000000
+```
+
+or all of them on the cluster ([backend/benchmark/slurm/README.md](backend/benchmark/slurm/README.md)). The first million is enough for views down to about 5% of the map's width, because the map draws the highest-ranked molecules first and at most 2,000 are grouped. Closer in, only about one dot in ten has a fingerprint, and the panel says so.
 
 ---
 

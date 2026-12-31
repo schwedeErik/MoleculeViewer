@@ -11,7 +11,7 @@ place. This pilot measures what the spring costs and what it saves, on random vi
 * ``umap from map``: umap-learn, started from the map positions
 * ``fresh umap``: umap-learn with its default (spectral) start
 
-All get the same input: the 64-number vectors the browser loads and their exact 15 nearest
+All get the same input: the vectors the browser loads (64 numbers then, 256 now) and their exact 15 nearest
 neighbours. A view is a square around a random molecule with 2,000 or 20,000 molecules in it, of
 which the viewer shows the first 2,000 in random order.
 
@@ -76,7 +76,7 @@ const { views, springs, seeds } = JSON.parse(process.argv[3]);
 const ms = [];
 for (const v of views) {
   const vec = read(v + '.i8', Int8Array), xy = read(v + '.xy', Float32Array);
-  const near = nearest(vec, xy.length / 2, 64);
+  const near = nearest(vec, xy.length / 2, (2 * vec.length) / xy.length);
   fs.writeFileSync(v + '.near', Buffer.from(near.index.buffer));
   for (const spring of springs) for (const seed of seeds) {
     const t = performance.now();
@@ -91,13 +91,13 @@ console.log(JSON.stringify(ms));
 
 def load_vectors(app: Path):
     """Positions, ranks and int8 vectors of all molecules, in shuffled order."""
-    index = json.loads((app / "vectors/index.json").read_text())
+    index = json.loads((app / "vectors/shuffled/index.json").read_text())
     n, dims = index["count"], index["dims"]
     xy, rank, vec = np.empty((n, 2), np.float32), np.empty(n, np.int64), np.empty((n, dims), np.int8)
 
     def read(node):
         z, x, y = node[:3]
-        raw = gzip.decompress((app / "vectors" / f"{z}/{x}/{y}.vt.gz").read_bytes())
+        raw = gzip.decompress((app / "vectors/shuffled" / f"{z}/{x}/{y}.vt.gz").read_bytes())
         m, d = struct.unpack_from("<II", raw, 4)
         ix, rk = np.frombuffer(raw, "<u4", 2 * m, 12).reshape(2, m)
         xy[ix] = np.frombuffer(raw, "<f4", 2 * m, 12 + 8 * m).reshape(2, m).T

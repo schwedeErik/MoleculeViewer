@@ -51,9 +51,9 @@ const { nearest, pullsFor, Arranger } = require(process.argv[2]);
 const read = (f, A) => { const b = fs.readFileSync(f); return new A(b.buffer.slice(b.byteOffset, b.byteOffset + b.length)); };
 const v = process.argv[3];
 const vec = read(v + '.i8', Int8Array), xy = read(v + '.xy', Float32Array);
-const near = nearest(vec, xy.length / 2, 64);
+const near = nearest(vec, xy.length / 2, (2 * vec.length) / xy.length);
 for (const [name, first, goals] of JSON.parse(process.argv[4])) {
-  const layout = new Arranger(near, vec, 64, xy, pullsFor(first ?? goals));
+  const layout = new Arranger(near, vec, (2 * vec.length) / xy.length, xy, pullsFor(first ?? goals));
   if (first) {
     while (layout.rounds < 200) layout.advance();
     layout.weigh(pullsFor(goals));

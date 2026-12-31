@@ -23,6 +23,7 @@ PATHS=(
   backend/scripts/__init__.py
   backend/scripts/build_deepscatter_tiles.py
   backend/scripts/compact_deepscatter_tiles.py
+  backend/scripts/build_vector_tiles.py
   backend/benchmark
 )
 

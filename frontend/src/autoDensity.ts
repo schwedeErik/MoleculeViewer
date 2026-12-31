@@ -70,6 +70,8 @@ export type AutoPrefs = {
   max_points?: number;
   /** Loaded molecules currently inside the viewport (estimate when sampled). */
   in_view: number;
+  /** Tiles the view needs are still on their way, so ``in_view`` is too low. */
+  loading: boolean;
 };
 
 /** A sample of the map's points (the root tile), used to estimate what share is in view. */
@@ -113,13 +115,14 @@ export function computeAutoPrefs(
   const ylo = Math.min(corners.y[0], corners.y[1]);
   const yhi = Math.max(corners.y[0], corners.y[1]);
 
-  const tiles = r.dataset
+  const needed = r.dataset
     .map((t) => t)
     .filter((t) => {
-      if (t.download_state !== 'Complete' || (t.min_ix ?? 0) > maxIx) return false;
+      if ((t.min_ix ?? 0) > maxIx) return false;
       const e = t.extent;
       return !e || !(e.x[0] > xhi || e.x[1] < xlo || e.y[0] > yhi || e.y[1] < ylo);
     });
+  const tiles = needed.filter((t) => t.download_state === 'Complete');
   let candidates = 0;
   for (const t of tiles) candidates += t.record_batch.numRows;
   if (candidates === 0) return null;
@@ -186,7 +189,8 @@ export function computeAutoPrefs(
     point_size: pointSize,
     alpha: alphaPrefFor(r, opacity, pointSize, k, dpr, nextMaxIx),
     max_points: maxPoints,
-    in_view: inView
+    in_view: inView,
+    loading: tiles.length < needed.length
   };
 }
 
