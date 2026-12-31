@@ -2,8 +2,9 @@
 
 "Show similar groups" works out the groups of the dots on screen in the browser, which takes at
 most 20,000 of them. The view a map opens with has more. This script groups all molecules
-beforehand, in the same way: Leiden (the viewer's own code, ``frontend/src/untangle/groups.ts``)
-on the graph of each molecule's 15 most similar ones. The only differences: the neighbours come
+beforehand: Leiden (the viewer's own code, ``frontend/src/untangle/groups.ts``) on the graph of
+each molecule's 15 most similar ones. The viewer does the same for small views, and reaches the
+same quality with a faster method on the graphics card for large ones. Here the neighbours come
 from an approximate search (93 % right on ZINC 250k), and the smallest groups join the group they
 are linked to most until ``--most`` are left, as many as the viewer has colours. Tiny groups without
 a link to any other stay on top of that (10 on ChEMBL with fingerprints, 257 molecules in all).

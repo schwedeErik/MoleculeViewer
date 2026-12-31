@@ -1,6 +1,7 @@
 /** Finds the groups, and rearranges on request, off the main thread so the map stays responsive. */
-import { findGroups, type Groups } from './groups';
+import { describe, findGroups, type Groups } from './groups';
 import { GpuArranger } from './gpuArranger';
+import { GpuGroups } from './gpuGroups';
 import { GpuSearch } from './gpuNeighbours';
 import { Arranger, BALANCED, moved, neighboursShown, overallShown, pullsFor, type Goals, type Layout } from './layout';
 import { EXACT, alone, nearest, type Answer, type Neighbours, type Team } from './neighbours';
@@ -126,6 +127,25 @@ async function findNeighbours(vec: Int8Array, n: number, dims: number): Promise<
   return nearest(vec, n, dims, alone());
 }
 
+let grouper: GpuGroups | null = null;
+/** False once the grouping on the graphics card has failed. */
+let canGroup = true;
+
+async function groupsOf(neighbours: Neighbours, vec: Int8Array, dims: number): Promise<Groups> {
+  if (canGroup && vec.length / dims > EXACT) {
+    try {
+      grouper ??= new GpuGroups();
+      return describe(await grouper.find(neighbours), vec, dims);
+    } catch (e) {
+      console.warn('Grouping without the graphics card', e);
+      canGroup = false;
+      grouper?.destroy();
+      grouper = null;
+    }
+  }
+  return findGroups(neighbours, vec, dims);
+}
+
 function report(id: number, xy: Float32Array, done: boolean) {
   const { arranger, onMap, shown } = last!;
   const { rounds } = arranger!;
@@ -200,7 +220,7 @@ async function answer(request: WorkerRequest) {
       return new Arranger(neighbours, vec, dims, xy, pullsFor(goals));
     };
     last = { start, shown, onMap: shown(xy), arranger: null, goals: BALANCED };
-    send({ id, type: 'groups', groups: findGroups(neighbours, vec, dims), neighbours: neighbours.index, k: neighbours.k });
+    send({ id, type: 'groups', groups: await groupsOf(neighbours, vec, dims), neighbours: neighbours.index, k: neighbours.k });
   } else if (request.type === 'cancel') {
     // Gives the memory of the graphics card back; the next layout starts from the map.
     last?.arranger?.destroy();

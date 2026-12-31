@@ -1,8 +1,9 @@
 /**
  * Splits molecules into groups of similar ones: Leiden community detection on
  * the graph of high-dimensional nearest neighbours. The map itself is not used,
- * so a group can be scattered over it. Pure functions, run in layout.worker.ts
- * for one view and by backend/scripts/build_overview_groups.py for a whole map.
+ * so a group can be scattered over it. Pure functions, run by
+ * backend/scripts/build_overview_groups.py for a whole map and in layout.worker.ts
+ * for one view, if gpuGroups.ts cannot do it on the graphics card.
  */
 import Random from 'java-random';
 import { Clustering, LeidenAlgorithm, Network } from 'networkanalysis-ts';
@@ -91,8 +92,12 @@ export function findGroups(neighbours: Neighbours, vec: Int8Array, dims: number,
     leiden.removeSmallClustersBasedOnNNodes(network, clustering, sizes[left - most - 1] + 1);
     clustering.removeEmptyClusters();
   }
-  const of = Int32Array.from(clustering.getClusters());
+  return describe(Int32Array.from(clustering.getClusters()), vec, dims);
+}
 
+/** Orders the groups by size and finds what is typical of them, given the group of each molecule. */
+export function describe(of: Int32Array, vec: Int8Array, dims: number): Groups {
+  const n = of.length;
   // Largest group first.
   const count = of.reduce((a, b) => Math.max(a, b), 0) + 1;
   const size = new Int32Array(count);
