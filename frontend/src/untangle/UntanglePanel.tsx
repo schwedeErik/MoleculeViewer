@@ -245,6 +245,7 @@ export function GroupsPanel({
   groups,
   pinned,
   overview,
+  apart = false,
   lookupSmiles,
   onFocus,
   onPin
@@ -255,6 +256,8 @@ export function GroupsPanel({
   pinned: number;
   /** Given for the groups of the whole map, not of one view: shown above them. */
   overview?: ReactNode;
+  /** The layout pulls the groups apart (see Overview.apart). */
+  apart?: boolean;
   lookupSmiles: (rank: number) => Promise<string | null>;
   /** Group to make stand out while the pointer is on its card, or -1. */
   onFocus: (group: number) => void;
@@ -312,6 +315,7 @@ export function GroupsPanel({
               These are the {DRAWN} largest of {groups.length} groups.
             </div>
           )}
+          {apart && <div>This map pulls the groups apart: the gaps between them are wider than in the data.</div>}
         </>
       )}
     </section>

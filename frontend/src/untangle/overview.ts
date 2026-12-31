@@ -11,6 +11,8 @@ import type { GroupInfo } from './useUntangle';
 export type Overview = {
   /** All groups, largest first. */
   groups: GroupInfo[];
+  /** The map was laid out with these groups pulled apart, so its gaps are wider than in the data. */
+  apart: boolean;
   /** Group of the molecule with this rank. */
   groupOf(rank: number): number;
 };
@@ -21,6 +23,8 @@ type Index = {
   base: number;
   count: number;
   path: string;
+  /** Set for maps from backend/benchmark/pilot_map_settings.py that weaken the links between groups. */
+  apart?: boolean;
   groups: { size: number; rank: number; similar: number[] }[];
 };
 
@@ -42,12 +46,13 @@ export function overviewColors({ groups }: Overview, theme: Theme, chosen: numbe
 async function load(url: string): Promise<Overview> {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`group index ${url}: HTTP ${res.status}`);
-  const { format, base, count, path, groups } = (await res.json()) as Index;
+  const { format, base, count, path, apart = false, groups } = (await res.json()) as Index;
   if (format !== 'groups-v1') throw new Error(`group index ${url}: unknown format ${format}`);
   const of = await fetchGunzip(new URL(path, url).href);
   if (of.length !== count) throw new Error(`${path}: ${of.length} molecules, not ${count}`);
   return {
     groups: groups.map((group, color) => ({ ...group, color })),
+    apart,
     groupOf: (rank) => of[rank - base]
   };
 }

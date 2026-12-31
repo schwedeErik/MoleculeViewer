@@ -1204,6 +1204,7 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
         {plotReady && shownOverview && !viewGrouped && (
           <GroupsPanel
             overview={colorSwitch}
+            apart={shownOverview.apart}
             groups={shownOverview.groups}
             pinned={pinnedGroup}
             lookupSmiles={lookupSmiles}
