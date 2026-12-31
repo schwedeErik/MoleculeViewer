@@ -1,4 +1,4 @@
-/** What the computations on the graphics card share (gpuNeighbours.ts, gpuArranger.ts). They use WebGL 2, off the screen. */
+/** What the computations on the graphics card share (gpuNeighbours.ts, gpuGroups.ts, gpuArranger.ts). They use WebGL 2, off the screen. */
 
 /** Names of programs that imitate a graphics card on the processor, slower than doing without. */
 const IMITATED = /swiftshader|llvmpipe|softpipe|software|basic render/i;
@@ -38,6 +38,20 @@ export function programs(gl: WebGL2RenderingContext, sources: [vertex: string, f
     throw new Error(shaders.map((shader) => gl.getShaderInfoLog(shader)).join('') || gl.getProgramInfoLog(program) || 'shader');
   }
   return made.map(({ program }) => program);
+}
+
+/** Marks the end of what was handed over so far, for ``finished``. */
+export function fence(gl: WebGL2RenderingContext): WebGLSync {
+  const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  if (!sync) throw new Error('the graphics card has failed');
+  gl.flush();
+  return sync;
+}
+
+/** Waits without holding up the map, which shares the graphics card. */
+export async function finished(gl: WebGL2RenderingContext, sync: WebGLSync): Promise<void> {
+  while (gl.clientWaitSync(sync, 0, 0) === gl.TIMEOUT_EXPIRED) await new Promise((resolve) => setTimeout(resolve, 1));
+  gl.deleteSync(sync);
 }
 
 /** A texture whose pixels are read one by one, optionally with ``data`` in it. */

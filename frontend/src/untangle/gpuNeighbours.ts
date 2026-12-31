@@ -6,7 +6,7 @@
  * takes the time is reading the vectors, so 16 numbers are packed into a texel, and the ones read
  * together lie together.
  */
-import { EVERYWHERE, openGpu, programs, texture } from './gpu';
+import { EVERYWHERE, fence, finished, openGpu, programs, texture } from './gpu';
 import { K, REFINE, cellCount, type Neighbours } from './neighbours';
 
 /** Each molecule is compared with those in this many cells, at most 15. */
@@ -405,21 +405,12 @@ export class GpuSearch {
     const lines = Math.max(1, Math.round((PER_DRAW / WIDTH) * Math.min(1, 50_000 / n)));
     const running: WebGLSync[] = [];
     for (let y = 0; y < height; y += lines) {
-      if (running.length === AHEAD) await this.finished(running.shift()!);
+      if (running.length === AHEAD) await finished(gl, running.shift()!);
       gl.scissor(0, y, WIDTH, Math.min(lines, height - y));
       gl.drawArrays(gl.TRIANGLES, 0, 3);
-      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      if (!sync) throw new Error('the graphics card has failed');
-      running.push(sync);
-      gl.flush();
+      running.push(fence(gl));
     }
-    for (const sync of running) await this.finished(sync);
-  }
-
-  private async finished(sync: WebGLSync): Promise<void> {
-    const { gl } = this;
-    while (gl.clientWaitSync(sync, 0, 0) === gl.TIMEOUT_EXPIRED) await new Promise((resolve) => setTimeout(resolve, 1));
-    gl.deleteSync(sync);
+    for (const sync of running) await finished(gl, sync);
   }
 
   /** Fills ``out`` with the nearest molecules of all ``n``, or their distances, from the last ``draw``. */
