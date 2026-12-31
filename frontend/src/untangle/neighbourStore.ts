@@ -7,6 +7,7 @@
  * and not many more, or most of the similar molecules it lists are not on screen.
  */
 import { fetchGunzip } from '../compactTiles';
+import { fetchFile } from '../fetchFile';
 import { EXACT } from './neighbours';
 import { POOL, keeping, overlap, type Bounds, type Box, type Points } from './vectorStore';
 
@@ -211,7 +212,7 @@ export async function loadNeighbourStore(
   if (!rel) return null;
   const url = new URL(rel, manifestUrl).href;
   try {
-    const res = await fetch(url);
+    const res = await fetchFile(url);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const index = (await res.json()) as Index;
     if (index.format !== 'near-v1') throw new Error(`unknown format ${index.format}`);

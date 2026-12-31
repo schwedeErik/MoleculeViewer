@@ -5,6 +5,7 @@
  * position, rank and vector, so nothing is read from the map tiles.
  */
 import { fetchGunzip } from '../compactTiles';
+import { fetchFile } from '../fetchFile';
 
 export type Bounds = { x: [number, number]; y: [number, number] };
 
@@ -529,7 +530,7 @@ export function loadVectorStore(
   const url = new URL(rel, manifestUrl).href;
   let store = stores.get(url);
   if (!store) {
-    store = fetch(url)
+    store = fetchFile(url)
       .then(async (res) => {
         if (!res.ok) throw new Error(`vector index ${url}: HTTP ${res.status}`);
         const index = (await res.json()) as Index;

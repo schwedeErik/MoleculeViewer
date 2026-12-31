@@ -11,6 +11,7 @@ import {
 import { installDeepscatterBigIntFix } from './deepscatterBigIntFix';
 import { isViewMoving, resizePlot } from './deepscatterResize';
 import { drawLessWhile } from './drawLess';
+import { fetchFile } from './fetchFile';
 import { SmilesStructure } from './SmilesStructure';
 import { compactTileProxy, groupNames } from './compactTiles';
 import { loadSmilesStore, type SmilesStore } from './smilesStore';
@@ -596,7 +597,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       try {
         const sourceUrl = deepscatterTilesUrl(datasetSlug, order);
         const manifestUrl = `${sourceUrl}/manifest.json`;
-        const fetches: Promise<Response>[] = [fetch(manifestUrl)];
+        const fetches: Promise<Response>[] = [fetchFile(manifestUrl)];
         if (!isStatic && apiBase) {
           fetches.push(fetch(`${apiBase}/bounds?dataset=${encodeURIComponent(datasetSlug)}`));
         }

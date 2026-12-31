@@ -5,6 +5,7 @@
  * grouped on their own (see useUntangle.ts).
  */
 import { fetchGunzip } from '../compactTiles';
+import { fetchFile } from '../fetchFile';
 import { GROUP_COLORS, MAP_COLORS, type Theme } from '../theme';
 import type { GroupInfo } from './useUntangle';
 
@@ -45,7 +46,7 @@ export function overviewColors({ groups }: Overview, theme: Theme, chosen: numbe
 }
 
 async function load(url: string): Promise<Overview> {
-  const res = await fetch(url);
+  const res = await fetchFile(url);
   if (!res.ok) throw new Error(`group index ${url}: HTTP ${res.status}`);
   const { format, base, count, path, apart = false, groups } = (await res.json()) as Index;
   if (format !== 'groups-v1') throw new Error(`group index ${url}: unknown format ${format}`);
