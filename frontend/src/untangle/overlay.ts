@@ -8,6 +8,7 @@
  * Deepscatter keeps handling pan and zoom, and the overlay redraws with
  * whatever view Deepscatter currently has.
  */
+import { DotLayer, type DotGroup } from './dotLayer';
 import type { Bounds } from './vectorStore';
 
 /* Deepscatter internals used here (not part of its typed API). */
@@ -74,8 +75,10 @@ const TRAIL_FADE_MS = 600;
 /** The way back to the map, all groups together. */
 const BACK_MS = 900;
 const FADE_MS = 200;
-/** Smallest base diameter: the overlay has few points, so they can be easy to hit. */
-const MIN_DIAMETER = 4;
+/** Smallest base diameter for ``n`` dots: few of them can be large and easy to hit. */
+const minDiameter = (n: number) => 4 * Math.min(1, Math.sqrt(5000 / n));
+/** From this many dots on the graphics card draws them. Then only a group that stands out gets trails. */
+const MANY = 5000;
 /** How far from a dot's centre (CSS px) the pointer still counts as on it. */
 const HIT_RADIUS = 8;
 /** Opacity of all dots while no group stands out, and of the others while one does. */
@@ -93,12 +96,18 @@ const FOLLOW_MS = 60;
 const WAITING = 0.35;
 const TRAIL_OPACITY = 0.4;
 
+/** Factor and offset of a scale. */
+const linear = (scale: (v: number) => number): [number, number] => [scale(1) - scale(0), scale(0)];
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 const ease = (t: number) => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2);
 
 export class UntangleOverlay {
   private canvas = document.createElement('canvas');
+  /** Null with few dots, or when the browser cannot provide it. */
+  private layer: DotLayer | null = null;
+  /** The layer has the current ``to`` places. */
+  private uploaded = false;
   private points: OverlayPoints | null = null;
   /** Place in the whole movement: 0 = map positions, 1 = rearranged. */
   private t = 0;
@@ -149,9 +158,31 @@ export class UntangleOverlay {
     this.members = points.colors.map(() => []);
     points.group.forEach((g, i) => this.members[g].push(i));
     this.emphasis = points.colors.map(() => 0);
+    this.prepareLayer();
     this.setProgress(0);
     this.drawn = '';
     if (!this.frame) this.frame = requestAnimationFrame(this.tick);
+  }
+
+  private prepareLayer() {
+    const { group, from, sizes } = this.points!;
+    if (group.length <= MANY || this.layer?.lost) this.dropLayer();
+    if (group.length <= MANY) return;
+    try {
+      this.layer ??= new DotLayer();
+      this.layer.canvas.className = 'untangle-canvas';
+      this.host.insertBefore(this.layer.canvas, this.canvas);
+      this.layer.setDots(this.members, from, sizes);
+      this.uploaded = false;
+    } catch (e) {
+      console.warn('Drawing the dots without the graphics card', e);
+      this.dropLayer();
+    }
+  }
+
+  private dropLayer() {
+    this.layer?.destroy();
+    this.layer = null;
   }
 
   /** Change the groups' colours without moving the dots. */
@@ -169,12 +200,14 @@ export class UntangleOverlay {
       const { from, to, group } = this.points;
       const now = to.map((v, a) => mix(from[a], v, this.moved[Math.min(group[a >> 1], ONE_BY_ONE)]));
       this.points = { ...this.points, to: now };
+      this.uploaded = false;
       this.scrubTo(1);
     }
     this.goal = places;
     this.running = !done;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       if (done) this.points = { ...this.points, to: places };
+      this.uploaded = false;
       this.goal = null;
       this.drawn = '';
     }
@@ -236,9 +269,14 @@ export class UntangleOverlay {
     if (!view || !this.points || this.motion) return -1;
     let best = HIT_RADIUS ** 2;
     let found = -1;
-    for (let i = 0; i < this.points.group.length; i++) {
-      const [x, y] = this.at(i, view);
-      const d = (x - px) ** 2 + (y - py) ** 2;
+    const { from, to, group } = this.points;
+    const [ax, bx] = linear(view.toX);
+    const [ay, by] = linear(view.toY);
+    for (let i = 0; i < group.length; i++) {
+      const t = this.moved[Math.min(group[i], ONE_BY_ONE)];
+      const dx = ax * (from[2 * i] + (to[2 * i] - from[2 * i]) * t) + bx - px;
+      const dy = ay * (from[2 * i + 1] + (to[2 * i + 1] - from[2 * i + 1]) * t) + by - py;
+      const d = dx * dx + dy * dy;
       if (d < best) {
         best = d;
         found = i;
@@ -259,6 +297,7 @@ export class UntangleOverlay {
     this.motion = null;
     this.points = null;
     this.canvas.remove();
+    this.dropLayer();
   }
 
   private steps(): number {
@@ -311,7 +350,7 @@ export class UntangleOverlay {
     this.updateFocus(now);
     this.updateLive(passed);
     const { clientWidth: w, clientHeight: h } = this.host;
-    const base = Math.max(MIN_DIAMETER, this.diameter());
+    const base = Math.max(minDiameter(this.points.group.length), this.diameter());
     // Redraw only when something visible changed.
     const state = [view.k, view.tx, view.ty, w, h, base.toFixed(2), this.t, this.alpha, this.hovered, ...this.emphasis].join();
     if (state === this.drawn) return;
@@ -334,6 +373,7 @@ export class UntangleOverlay {
       spread = Math.max(spread, Math.abs(goal[a] - goal[a % 2]));
     }
     this.drawn = '';
+    this.uploaded = false;
     if (!this.running && farthest < 1e-4 * spread) {
       to.set(goal);
       this.goal = null;
@@ -357,7 +397,9 @@ export class UntangleOverlay {
 
   private draw(view: MapView, w: number, h: number, base: number) {
     const { canvas } = this;
-    const { colors, sizes, group, neighbours, k } = this.points!;
+    const { colors, sizes, group, neighbours, k, to } = this.points!;
+    if (this.layer?.lost) this.dropLayer();
+    const { layer } = this;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr);
@@ -400,6 +442,8 @@ export class UntangleOverlay {
       ctx.fill();
     };
 
+    /** What the layer draws. */
+    const groups: DotGroup[] = [];
     const focus = Math.max(...this.emphasis);
     const moving = Math.max(...this.trail);
     // Large groups over small ones, and whatever stands out on top.
@@ -411,14 +455,23 @@ export class UntangleOverlay {
       const trail = this.trail[Math.min(g, ONE_BY_ONE)];
       // Only the group itself gets trails, not the similar ones.
       const chosen = clamp01((own - RELATED) / (1 - RELATED));
-      const trailOpacity = TRAIL_OPACITY * Math.max(chosen, trail * (1 - focus));
+      const trailOpacity = TRAIL_OPACITY * Math.max(chosen, layer ? 0 : trail * (1 - focus));
       if (trailOpacity > 0) {
         ctx.globalAlpha = this.alpha * trailOpacity;
         trails(this.members[g], colors[g]);
       }
       const unfocused = mix(SOFT, WAITING, moving) + (1 - WAITING) * trail;
-      ctx.globalAlpha = this.alpha * Math.min(1, mix(mix(unfocused, DIMMED, focus), 1, own));
-      dots(this.members[g], colors[g]);
+      const opacity = this.alpha * Math.min(1, mix(mix(unfocused, DIMMED, focus), 1, own));
+      if (layer) groups.push({ group: g, color: colors[g], opacity, moved: this.moved[Math.min(g, ONE_BY_ONE)] });
+      else {
+        ctx.globalAlpha = opacity;
+        dots(this.members[g], colors[g]);
+      }
+    }
+    if (layer) {
+      if (!this.uploaded) layer.setTargets(to);
+      this.uploaded = true;
+      layer.draw(w, h, dpr, linear(view.toX), linear(view.toY), base, groups);
     }
     ctx.globalAlpha = this.alpha;
 

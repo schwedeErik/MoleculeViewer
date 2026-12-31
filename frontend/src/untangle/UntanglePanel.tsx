@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import { SmilesStructure } from '../SmilesStructure';
 import { useTheme } from '../theme';
-import { BALANCED, K, type Goals } from './layout';
+import { BALANCED, type Goals } from './layout';
+import { K } from './neighbours';
 import type { Shown } from './layout.worker';
-import { MAX_IN_VIEW, groupColor, type GroupInfo, type UntangleState } from './useUntangle';
+import { LIMITS, groupColor, type GroupInfo, type UntangleState } from './useUntangle';
 
 /** Groups with a drawing in the legend, largest first. */
 const DRAWN = 6;
@@ -45,8 +46,13 @@ function about(n: number): string {
 export function UntanglePanel({
   state,
   inView,
+  limit,
+  onLimit,
+  exact,
+  onExact,
   overview,
   onShow,
+  onCancel,
   onMove,
   onStop,
   onBack,
@@ -58,9 +64,17 @@ export function UntanglePanel({
   state: UntangleState;
   /** Dots drawn in the view; null when not known yet. */
   inView: number | null;
+  /** Most dots to group at once. */
+  limit: number;
+  onLimit: (limit: number) => void;
+  /** The map draws exactly ``limit`` dots in the view, if it has so many there. */
+  exact: boolean;
+  onExact: (exact: boolean) => void;
   /** The map is coloured by the groups of the whole map. */
   overview: boolean;
   onShow: () => void;
+  /** Give up finding groups. */
+  onCancel: () => void;
   /** Rearrange, starting from the map or going on from where it was stopped. */
   onMove: (from: 'map' | 'here') => void;
   onStop: () => void;
@@ -72,9 +86,8 @@ export function UntanglePanel({
   slider: RefObject<HTMLInputElement>;
   onRestore: () => void;
 }) {
-  const { available, phase, stale, result, error, move, rounds, goals, shares } = state;
+  const { available, phase, step, working, stale, result, error, move, rounds, goals, shares } = state;
   if (!available) return null;
-  const tooMany = inView !== null && inView > MAX_IN_VIEW;
   const on = phase === 'on';
   const again = on && stale;
 
@@ -83,12 +96,18 @@ export function UntanglePanel({
     : 'Colours the dots in view by how similar the molecules really are';
   if (error) text = error;
   else if (on && move !== 'off') text = `Round ${rounds}`;
-  else if (tooMany && (!on || again)) {
-    text = `Zoom in or lower Detail${overview ? ' for finer groups' : ''}: ${about(inView)} dots in view, ${MAX_IN_VIEW.toLocaleString()} at most`;
-  } else if (on && result) {
-    if (result.partly) text = `${result.shown.toLocaleString()} of the dots in view, from the highest-ranked`;
-    else if (!result.complete) text = `Random ${result.shown.toLocaleString()} of the dots in view`;
-    else text = result.whole ? '' : `The ${result.shown.toLocaleString()} dots in view; more appear with more Detail`;
+  else if (phase === 'working') {
+    if (step === 'loading') text = 'Loading what the molecules look like…';
+    else if (step === 'comparing') text = `Comparing ${working.toLocaleString()} molecules…`;
+    else text = `Sorting ${working.toLocaleString()} molecules into groups…`;
+  } else if (on && result && !again) {
+    const shown = result.shown.toLocaleString();
+    if (result.top) text = `${shown} of the dots in view, from the highest-ranked`;
+    else if (!result.complete) text = `Random ${shown} of the dots in view`;
+    else if (result.whole) text = '';
+    else text = exact ? `All ${shown} dots in view` : `The ${shown} dots in view; more appear with more Detail`;
+  } else if (inView !== null && inView > limit) {
+    text = `Groups ${limit.toLocaleString()} of the ${about(inView)} dots in view`;
   }
 
   return (
@@ -98,10 +117,36 @@ export function UntanglePanel({
           type="button"
           className="btn btn-primary"
           onClick={onShow}
-          disabled={tooMany || phase === 'working' || phase === 'returning'}
+          disabled={phase === 'working' || phase === 'returning'}
         >
           {phase === 'working' ? 'Finding groups…' : again ? 'Update groups' : overview ? 'Group this view' : 'Show similar groups'}
         </button>
+      )}
+      {phase === 'working' && (
+        <button type="button" className="btn" onClick={onCancel}>
+          Cancel
+        </button>
+      )}
+      {(phase === 'off' || (on && move === 'off')) && (
+        <>
+          <label className="untangle-limit" title="More dots give a fuller picture and take longer: 100,000 can take half a minute">
+            At most
+            <select className="select" value={limit} onChange={(e) => onLimit(Number(e.target.value))}>
+              {LIMITS.map((n) => (
+                <option key={n} value={n}>
+                  {n.toLocaleString()} dots
+                </option>
+              ))}
+            </select>
+          </label>
+          <label
+            className="untangle-move"
+            title={`Shows exactly ${limit.toLocaleString()} dots in every view, or all molecules where the map has fewer. Moving the Detail slider ends this.`}
+          >
+            <input type="checkbox" checked={exact} onChange={(e) => onExact(e.target.checked)} />
+            Show exactly that many
+          </label>
+        </>
       )}
       {on && (
         <>

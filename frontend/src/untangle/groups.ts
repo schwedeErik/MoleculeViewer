@@ -6,7 +6,7 @@
  */
 import Random from 'java-random';
 import { Clustering, LeidenAlgorithm, Network } from 'networkanalysis-ts';
-import type { Neighbours } from './layout';
+import type { Neighbours } from './neighbours';
 
 export type Groups = {
   /** Group of each molecule; 0 is the largest group. */
