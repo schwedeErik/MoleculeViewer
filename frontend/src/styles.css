@@ -961,6 +961,16 @@ input[type='checkbox'] {
   color: var(--ink);
 }
 
+/* Above the legend, on maps with groups for the whole map. */
+.color-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  pointer-events: auto;
+}
+
 .groups-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
