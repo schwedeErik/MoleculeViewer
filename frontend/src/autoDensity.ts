@@ -98,6 +98,9 @@ function numbers(col: Column): ArrayLike<number> | null {
   return arr as ArrayLike<number>;
 }
 
+/** The last measurement of each renderer, and what it was made from. */
+const lastMeasured = new WeakMap<object, { from: unknown[]; prefs: AutoPrefs | null }>();
+
 /**
  * Measure the viewport and return Deepscatter prefs (point_size, alpha), or
  * null when nothing is loaded yet. `sizeScale` is the user's fine-tune factor.
@@ -129,6 +132,18 @@ export function computeAutoPrefs(
   const touching = r.dataset
     .map((t) => t)
     .filter(({ extent: e }) => !e || !(e.x[0] > xhi || e.x[1] < xlo || e.y[0] > yhi || e.y[1] < ylo));
+  // This runs on a timer. As long as nothing has changed, the last answer still holds.
+  const complete = touching.filter((t) => t.download_state === 'Complete').length;
+  const from = [
+    ...[xlo, xhi, ylo, yhi, width, height, scale, k, dpr, r.max_ix, r.discard_share, r.dataset.highest_known_ix],
+    ...[maxRank, sizeScale, budget?.points, budget?.exact, budget?.sample, touching.length, complete]
+  ];
+  const last = lastMeasured.get(r);
+  if (last?.from.every((v, i) => Object.is(v, from[i]))) return last.prefs;
+  const answer = (prefs: AutoPrefs | null) => {
+    lastMeasured.set(r, { from, prefs });
+    return prefs;
+  };
   // Deepscatter's max_ix is max_points · k² / sizeAdjust².
   const sizeAdjust = Math.exp(Math.log(k) * ZOOM_BALANCE);
   const perPoint = (k * k) / (sizeAdjust * sizeAdjust);
@@ -138,7 +153,7 @@ export function computeAutoPrefs(
   const tiles = needed.filter((t) => t.download_state === 'Complete');
   let candidates = 0;
   for (const t of tiles) candidates += t.record_batch.numRows;
-  if (candidates === 0) return null;
+  if (candidates === 0) return answer(null);
   const stride = budget?.exact ? 1 : Math.max(1, Math.ceil(candidates / MAX_INSPECTED));
 
   const cols = Math.ceil(width / CELL);
@@ -167,7 +182,7 @@ export function computeAutoPrefs(
       inView += stride;
     }
   }
-  if (sumM2 === 0) return null;
+  if (sumM2 === 0) return answer(null);
 
   let occupied = 0;
   const weights: number[] = [];
@@ -198,13 +213,13 @@ export function computeAutoPrefs(
   // Use the max_ix this update sets, not the current one, when inverting alpha.
   const nextMaxIx = maxPoints != null ? maxPoints * perPoint : r.max_ix;
 
-  return {
+  return answer({
     point_size: pointSize,
     alpha: alphaPrefFor(r, opacity, pointSize, k, dpr, nextMaxIx),
     max_points: maxPoints,
     in_view: inView,
     loading: tiles.length < needed.length
-  };
+  });
 }
 
 /**

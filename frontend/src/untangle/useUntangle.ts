@@ -16,6 +16,8 @@ const AHEAD = 2_000;
 const AHEAD_IN_VIEW = 20_000;
 /** Wait this long after the last pan or zoom before reacting to the new view. */
 const SETTLE_MS = 250;
+/** Rounds between two updates of the round's number in the panel. */
+const SHOW_EVERY = 10;
 
 /** A group: how many molecules, the rank of its most typical one, the number of its colour, and the groups most similar to it. */
 export type GroupInfo = { size: number; rank: number; color: number; similar: number[] };
@@ -349,7 +351,9 @@ export function useUntangle({
           overlay.current?.follow(data.xy, data.done);
           if (data.done) w.removeEventListener('message', onMessage);
           // Not on every round: each change draws the whole page again.
-          if (data.shares) patch({ shares: data.shares, rounds: data.rounds, ...(data.done && { move: 'on' }) });
+          if (data.shares || data.rounds % SHOW_EVERY === 0) {
+            patch({ rounds: data.rounds, ...(data.shares && { shares: data.shares }), ...(data.done && { move: 'on' }) });
+          }
         }
       };
       w.addEventListener('message', onMessage);
