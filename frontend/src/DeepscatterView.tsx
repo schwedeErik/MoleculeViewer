@@ -212,6 +212,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   const maxRankRef = useRef(1);
   const [liveIx, setLiveIx] = useState<number | null>(null);
   const [inView, setInView] = useState<number | null>(null);
+  const [tilesLoading, setTilesLoading] = useState(true);
   const [copied, setCopied] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -324,11 +325,17 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   const autoTimerRef = useRef<number | null>(null);
   /** Set once Deepscatter runs: reacts to the point under the cursor. */
   const pointUnderCursorRef = useRef<((point: Record<string, unknown> | undefined) => void) | null>(null);
+  const maxPoints = maxPointsForLodLevel(lodLevel);
+  const maxPointsRef = useRef(maxPoints);
+  maxPointsRef.current = maxPoints;
   const untangle = useUntangle({
     plot: plotRef,
     host: mapAreaRef,
     theme,
     maxRank: maxRankRef,
+    budget: maxPoints,
+    inView,
+    loading: tilesLoading,
     diameter: () => pointDiameter(plotRef.current, lastAutoRef.current?.point_size)
   });
   clickGroupRef.current = untangle.clickAt;
@@ -352,9 +359,6 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   const activeDataset = datasets.find((d) => d.slug === datasetSlug);
   const ordersAvailable = activeDataset?.deepscatter_orders ?? [];
   const tilesReady = Boolean(datasetSlug && ordersAvailable.includes(order));
-  const maxPoints = maxPointsForLodLevel(lodLevel);
-  const maxPointsRef = useRef(maxPoints);
-  maxPointsRef.current = maxPoints;
 
   const refreshStatus = useCallback(() => {
     setLiveIx(readLiveMaxIx(plotRef.current));
@@ -364,18 +368,24 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   const applyAutoDensity = useCallback(() => {
     const plot = plotRef.current;
     if (!plot || !readyRef.current) return;
-    let next;
-    try {
-      next = computeAutoPrefs(plot, maxRankRef.current, pointSizeRef.current, {
-        points: maxPointsRef.current,
-        sample: sampleRef.current
-      });
-    } catch (e) {
-      console.warn('Auto density failed', e);
-      return;
-    }
+    const measure = () => {
+      try {
+        const prefs = computeAutoPrefs(plot, maxRankRef.current, pointSizeRef.current, {
+          points: maxPointsRef.current,
+          sample: sampleRef.current
+        });
+        if (prefs) {
+          setInView(compactCount(prefs.in_view));
+          setTilesLoading(prefs.loading);
+        }
+        return prefs;
+      } catch (e) {
+        console.warn('Auto density failed', e);
+        return null;
+      }
+    };
+    const next = measure();
     if (!next) return;
-    setInView(compactCount(next.in_view));
     const last = lastAutoRef.current;
     const drift = (a: number, b: number) => Math.abs(a - b) / Math.max(1e-9, b);
     if (
@@ -395,6 +405,10 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
         // No transition: Deepscatter applies max_points at once but would tween
         // alpha, so for a moment the opacity would not match the new budget.
         duration: 0
+      })
+      .then(() => {
+        // The count above was for the dots drawn before this update.
+        if (plotRef.current === plot && readyRef.current) measure();
       })
       .catch((e) => console.warn('Deepscatter auto density update failed', e));
   }, []);
@@ -452,6 +466,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       setStatus('Loading map tiles…');
       setLiveIx(null);
       setInView(null);
+      setTilesLoading(true);
       setSelected(null);
 
       await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
@@ -1096,6 +1111,7 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
         {plotReady && (
           <UntanglePanel
             state={untangle.state}
+            inView={inView}
             onShow={() => {
               clearHover();
               void untangle.showGroups();

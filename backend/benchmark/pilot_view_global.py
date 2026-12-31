@@ -12,10 +12,10 @@ The settings, run with the viewer's own code (``frontend/src/untangle/layout.ts`
 Compared with ``fresh umap`` (umap-learn, defaults) and ``pacmap``: PaCMAP with its default
 settings, written again in NumPy from the formulas and weights of its published code, because the
 package is not installed here. Its one difference: a molecule can draw the same mid-near partner
-twice. All get the 64-number vectors the browser loads.
+twice. All get the vectors the browser loads (64 numbers then, 256 now).
 
 Views and the measures ``together``, ``move`` and ``order`` are those of ``pilot_view_layout``.
-Larger scales are judged against the 64-number vectors:
+Larger scales are judged against the same vectors:
 
 * ``near 150``: share of a molecule's 150 most similar molecules that are among its 150 nearest dots
 * ``triples``: for random triples, how often the molecule more similar to the first one is also
@@ -68,11 +68,11 @@ const { nearest, Arranger } = require(process.argv[2]);
 const read = (f, A) => { const b = fs.readFileSync(f); return new A(b.buffer.slice(b.byteOffset, b.byteOffset + b.length)); };
 const v = process.argv[3];
 const vec = read(v + '.i8', Int8Array), xy = read(v + '.xy', Float32Array);
-const near = nearest(vec, xy.length / 2, 64);
+const near = nearest(vec, xy.length / 2, (2 * vec.length) / xy.length);
 fs.writeFileSync(v + '.near', Buffer.from(near.index.buffer));
 const { STOPS, PULLS } = JSON.parse(process.argv[4]);
 for (const [overall, stops] of Object.entries(STOPS)) {
-  const layout = new Arranger(near, vec, 64, xy, PULLS[overall]);
+  const layout = new Arranger(near, vec, (2 * vec.length) / xy.length, xy, PULLS[overall]);
   for (const stop of stops) {
     while (layout.rounds < stop) layout.advance();
     fs.writeFileSync(`${v}.${overall}.${stop}`, Buffer.from(layout.settled().buffer));

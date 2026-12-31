@@ -69,28 +69,68 @@ function insert(dist: Float64Array, ids: Int32Array, size: number, d: number, id
   return Math.min(k, size + 1);
 }
 
-/** Exact nearest neighbours by squared Euclidean distance between int8 vectors. */
-export function nearest(vec: Int8Array, n: number, dims: number, k = Math.min(K, n - 1)): Neighbours {
+/** Fingerprints, 32 keys to a number, or null when the vectors hold more than 0 and 1. */
+function packed(vec: Int8Array, n: number, dims: number): Int32Array | null {
+  const words = Math.ceil(dims / 32);
+  const out = new Int32Array(n * words);
+  for (let i = 0; i < n; i++) {
+    for (let d = 0; d < dims; d++) {
+      const v = vec[i * dims + d];
+      if (v === 1) out[i * words + (d >> 5)] |= 1 << (d & 31);
+      else if (v !== 0) return null;
+    }
+  }
+  return out;
+}
+
+/** How many keys differ between all pairs of fingerprints: their squared Euclidean distance. */
+function distances(keys: Int32Array, n: number): Int32Array {
   const all = new Int32Array(n * n);
+  const words = keys.length / n;
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
       let s = 0;
-      for (let a = i * dims, b = j * dims, end = a + dims; a < end; a++, b++) {
-        const d = vec[a] - vec[b];
-        s += d * d;
+      for (let a = i * words, b = j * words, end = a + words; a < end; a++, b++) {
+        // Count the bits that differ.
+        let v = keys[a] ^ keys[b];
+        v -= (v >>> 1) & 0x55555555;
+        v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
+        s += Math.imul((v + (v >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24;
       }
       all[i * n + j] = all[j * n + i] = s;
     }
   }
+  return all;
+}
+
+/** Numbers added to a distance before checking whether the pair can still be among the nearest. */
+const STEP = 32;
+
+/** Exact nearest neighbours by squared Euclidean distance between int8 vectors. */
+export function nearest(vec: Int8Array, n: number, dims: number, k = Math.min(K, n - 1)): Neighbours {
   const index = new Int32Array(n * k);
   const dist2 = new Float64Array(n * k);
   const dist = new Float64Array(k);
   const ids = new Int32Array(k);
+  const keys = packed(vec, n, dims);
+  const all = keys && distances(keys, n);
   for (let i = 0; i < n; i++) {
     let size = 0;
     for (let j = 0; j < n; j++) {
-      const s = all[i * n + j];
-      if (j !== i && (size < k || s < dist[k - 1])) size = insert(dist, ids, size, s, j);
+      if (j === i) continue;
+      const far = size < k ? Infinity : dist[k - 1];
+      let s = 0;
+      if (all) s = all[i * n + j];
+      else {
+        // PCA puts the numbers that differ most first, so most pairs are out after a few steps.
+        for (let a = i * dims, b = j * dims, end = a + dims; a < end && s < far; ) {
+          for (const stop = Math.min(end, a + STEP); a < stop; a++, b++) {
+            const d = vec[a] - vec[b];
+            s += d * d;
+          }
+        }
+      }
+      if (s < far) size = insert(dist, ids, size, s, j);
     }
     index.set(ids, i * k);
     dist2.set(dist, i * k);

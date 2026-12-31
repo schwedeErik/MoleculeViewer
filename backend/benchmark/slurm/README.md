@@ -62,6 +62,30 @@ The maps appear in the app as datasets of their own (restart the backend once af
 so it serves the SMILES and embedding stores). Sizes to expect for `app/`: ZINC ~0.5 GB, ChEMBL
 ~3 GB, PubChem ~17 GB (most of it the embedding store).
 
+### Vector files for the MACCS maps
+
+"Show similar groups" needs small vector files next to a map's tiles. Maps with embeddings and the
+smaller MACCS maps are quick to do locally (`python -m scripts.build_vector_tiles <map folder>`).
+PubChem's 9M fingerprints take about 5 core hours, so they run here (locally, `--rows 1000000`
+covers the first million, which is enough unless you zoom in far). Upload the map (about 210 MB)
+from `webAPP/`, with the code updated as in section 2:
+
+```bash
+rsync -a --mkpath frontend/public/deepscatter/pubchem9m/{ranked,smiles} user@cluster:chemmaps/data/maps/pubchem9m/app/
+```
+
+On the cluster, from `chemmaps/backend/`:
+
+```bash
+mkdir -p logs && sbatch --export=ALL,MAP=../data/maps/pubchem9m/app,CAP=2000 benchmark/slurm/vectors.slurm
+```
+
+Then locally, the vector files (about 240 MB) and the manifest that points to them:
+
+```bash
+rsync -a user@cluster:chemmaps/data/maps/pubchem9m/app/{vectors,ranked} frontend/public/deepscatter/pubchem9m/
+```
+
 The cluster needs no database: everything the benchmark reads from Postgres is
 exported locally into one file, `data/benchmark/cache/<dataset>_input.npz`.
 

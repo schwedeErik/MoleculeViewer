@@ -44,6 +44,7 @@ function about(n: number): string {
 /** Button bar at the bottom of the map. */
 export function UntanglePanel({
   state,
+  inView,
   onShow,
   onMove,
   onStop,
@@ -54,6 +55,8 @@ export function UntanglePanel({
   onRestore
 }: {
   state: UntangleState;
+  /** Dots drawn in the view; null when not known yet. */
+  inView: number | null;
   onShow: () => void;
   /** Rearrange, starting from the map or going on from where it was stopped. */
   onMove: (from: 'map' | 'here') => void;
@@ -66,19 +69,21 @@ export function UntanglePanel({
   slider: RefObject<HTMLInputElement>;
   onRestore: () => void;
 }) {
-  const { inView, phase, stale, result, error, move, rounds, goals, shares } = state;
-  if (inView === null) return null;
-  const tooMany = inView > MAX_IN_VIEW;
+  const { available, phase, stale, result, error, move, rounds, goals, shares } = state;
+  if (!available) return null;
+  const tooMany = inView !== null && inView > MAX_IN_VIEW;
   const on = phase === 'on';
   const again = on && stale;
 
-  let text = 'Colours the molecules in view by how similar they really are';
+  let text = 'Colours the dots in view by how similar the molecules really are';
   if (error) text = error;
   else if (on && move !== 'off') text = `Round ${rounds}`;
-  else if (on && result) {
-    text = result.complete ? '' : `Random ${result.shown.toLocaleString()} of the molecules in view`;
-  } else if (tooMany) {
-    text = `Zoom in first: ${about(inView)} molecules in view, ${MAX_IN_VIEW.toLocaleString()} at most`;
+  else if (tooMany && (!on || again)) {
+    text = `Zoom in or lower Detail: ${about(inView)} dots in view, ${MAX_IN_VIEW.toLocaleString()} at most`;
+  } else if (on && result) {
+    if (result.partly) text = `${result.shown.toLocaleString()} of the dots in view, from the highest-ranked`;
+    else if (!result.complete) text = `Random ${result.shown.toLocaleString()} of the dots in view`;
+    else text = result.whole ? '' : `The ${result.shown.toLocaleString()} dots in view; more appear with more Detail`;
   }
 
   return (

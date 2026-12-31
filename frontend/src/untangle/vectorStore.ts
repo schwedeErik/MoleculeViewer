@@ -1,60 +1,81 @@
 /**
  * Reader for the small vector files behind "Show similar groups" (``vtile-v1``,
  * written by backend/scripts/build_vector_tiles.py): a quadtree in which every
- * node keeps the first rows of its square in shuffled order. Rows carry their
- * own position, rank and int8 vector, so nothing is read from the map tiles.
+ * node keeps the first rows of its square in the map's load order. Rows carry
+ * their own position, rank and vector, so nothing is read from the map tiles.
  */
 import { fetchGunzip } from '../compactTiles';
 
 export type Bounds = { x: [number, number]; y: [number, number] };
 
-/** Molecules picked for a view, ordered by their place in the shuffled order. */
+/** Molecules picked for a view. */
 export type Picked = {
   n: number;
   dims: number;
   rank: Uint32Array;
   /** x and y of each molecule, alternating. */
   xy: Float32Array;
-  /** ``dims`` int8 numbers per molecule. */
+  /** ``dims`` int8 numbers per molecule; 0 or 1 for fingerprints. */
   vec: Int8Array;
-  /** False when the view holds more molecules than were picked. */
+  /** Every dot drawn in the view was picked, not a random sample. */
   complete: boolean;
+  /** Every molecule the map has in the view was picked: none is waiting for more detail. */
+  whole: boolean;
+  /** The files hold only the first rows of the map, and the view draws more: only its first dots could be picked. */
+  partly: boolean;
 };
 
 export type VectorStore = {
   /** Rough number of molecules inside ``bounds``, from the index alone. */
   estimate(bounds: Bounds): number;
-  /** Up to ``limit`` molecules inside ``bounds``: all of them, or an unbiased random sample. */
-  collect(bounds: Bounds, limit: number): Promise<Picked>;
+  /**
+   * Up to ``limit`` of the dots drawn inside ``bounds``, which are the molecules up to row ``maxIx``
+   * of the load order: all of them, or an unbiased random sample.
+   */
+  collect(bounds: Bounds, maxIx: number, limit: number): Promise<Picked>;
 };
 
 type Index = {
   format: string;
+  /** Molecules in the files, from the first row on, and on the map. */
+  count: number;
+  total?: number;
+  /** Load order of the map that the rows follow. */
+  order: 'ranked' | 'shuffled';
   dims: number;
+  /** Per number: 8 (int8) or 1 (fingerprints). */
+  bits: 1 | 8;
   path: string;
   origin: [number, number];
   side: number;
-  /** z, x, y, rows, first shuffled index */
+  /** z, x, y, rows, first row of the load order */
   nodes: [number, number, number, number, number][];
 };
 
 type Rows = { n: number; ix: Uint32Array; rank: Uint32Array; x: Float32Array; y: Float32Array; vec: Int8Array };
 
-/** Files kept in memory (about 80 kB each). */
-const MAX_CACHED = 600;
+/** Files kept in memory (up to 270 kB each); the largest views need about 60. */
+const MAX_CACHED = 200;
+/** Most drawn dots read to pick a random sample from. */
+export const MAX_DRAWN = 20_000;
 
-function decode(raw: Uint8Array, dims: number, url: string): Rows {
+function decode(raw: Uint8Array, { dims, bits }: Index, url: string): Rows {
   const magic = String.fromCharCode(raw[0], raw[1], raw[2], raw[3]);
   const head = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
   const n = head.getUint32(4, true);
-  if (magic !== 'VTL1' || head.getUint32(8, true) !== dims || raw.byteLength !== 12 + n * (16 + dims)) {
+  const column = bits === 1 ? Math.ceil(n / 8) : n;
+  if (magic !== 'VTL1' || head.getUint32(8, true) !== dims || raw.byteLength !== 12 + 16 * n + dims * column) {
     throw new Error(`${url}: not a ${dims}-number vector file`);
   }
   // Copy so the typed arrays start on a 4-byte boundary whatever fetch returned.
   const buf = raw.slice().buffer;
   const vec = new Int8Array(n * dims);
   const columns = new Int8Array(buf, 12 + 16 * n);
-  for (let d = 0; d < dims; d++) for (let i = 0; i < n; i++) vec[i * dims + d] = columns[d * n + i];
+  for (let d = 0; d < dims; d++) {
+    for (let i = 0; i < n; i++) {
+      vec[i * dims + d] = bits === 1 ? (columns[d * column + (i >> 3)] >> (i & 7)) & 1 : columns[d * column + i];
+    }
+  }
   return {
     n,
     ix: new Uint32Array(buf, 12, n),
@@ -65,8 +86,15 @@ function decode(raw: Uint8Array, dims: number, url: string): Rows {
   };
 }
 
+/** A fixed random number per molecule, so that nearby views pick the same ones. */
+function lot(rank: number): number {
+  let h = Math.imul(rank ^ (rank >>> 16), 0x45d9f3b);
+  h = Math.imul(h ^ (h >>> 16), 0x45d9f3b);
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
 function createStore(indexUrl: string, index: Index): VectorStore {
-  const { dims, side, origin } = index;
+  const { dims, side, origin, count, total = count } = index;
   const cache = new Map<number, Promise<Rows>>();
 
   const load = (i: number): Promise<Rows> => {
@@ -77,7 +105,7 @@ function createStore(indexUrl: string, index: Index): VectorStore {
       const [z, x, y] = index.nodes[i];
       const path = index.path.replace('{z}', String(z)).replace('{x}', String(x)).replace('{y}', String(y));
       const url = new URL(path, indexUrl).href;
-      rows = fetchGunzip(url).then((raw) => decode(raw, dims, url));
+      rows = fetchGunzip(url).then((raw) => decode(raw, index, url));
       rows.catch(() => cache.delete(i)); // let a later view retry
     }
     cache.set(i, rows);
@@ -100,16 +128,17 @@ function createStore(indexUrl: string, index: Index): VectorStore {
     estimate(b) {
       let sum = 0;
       for (let i = 0; i < index.nodes.length; i++) sum += Math.max(0, overlap(i, b)) * index.nodes[i][3];
-      return sum;
+      return (sum * total) / count;
     },
 
-    async collect(b, limit) {
+    async collect(b, maxIx, limit) {
+      // The first rows of a shuffled order are a random sample already; of a ranked one, all drawn dots are needed to pick one.
+      const enough = index.order === 'shuffled' ? limit : Math.max(limit, MAX_DRAWN);
       // Nodes touching the view, earliest rows first.
-      const todo = index.nodes
-        .map((node, i) => ({ i, first: node[4] }))
-        .filter(({ i }) => overlap(i, b) >= 0)
-        .sort((p, q) => p.first - q.first);
-      const hits: { ix: number; rows: Rows; row: number }[] = [];
+      const inView = index.nodes.map((node, i) => ({ i, first: node[4] })).filter(({ i }) => overlap(i, b) >= 0);
+      const todo = inView.filter(({ first }) => first <= maxIx).sort((p, q) => p.first - q.first);
+      let hidden = todo.length < inView.length;
+      let hits: { ix: number; rows: Rows; row: number }[] = [];
       let next = 0;
       let target = 0; // read every node whose rows start at or before this index
       for (;;) {
@@ -121,18 +150,26 @@ function createStore(indexUrl: string, index: Index): VectorStore {
           for (let row = 0; row < rows.n; row++) {
             const x = rows.x[row];
             const y = rows.y[row];
-            if (x >= b.x[0] && x <= b.x[1] && y >= b.y[0] && y <= b.y[1]) hits.push({ ix: rows.ix[row], rows, row });
+            if (x < b.x[0] || x > b.x[1] || y < b.y[0] || y > b.y[1]) continue;
+            if (rows.ix[row] <= maxIx) hits.push({ ix: rows.ix[row], rows, row });
+            else hidden = true;
           }
         }
         if (next >= todo.length) break;
-        // Rows before the next unread node are all known; are there enough of them?
+        // Rows before the next unread file are all known; are there enough of them?
         const known = todo[next].first;
         let found = 0;
         for (const h of hits) if (h.ix < known) found++;
-        if (found >= limit) break;
-        target = found >= 20 ? known * (limit / found) * 1.1 : known * 6;
+        if (found >= enough) break;
+        target = found >= 20 ? known * (enough / found) * 1.1 : known * 6;
       }
+      const partly = count < total && maxIx >= count;
+      const complete = !partly && next >= todo.length && hits.length <= limit;
       hits.sort((p, q) => p.ix - q.ix);
+      if (enough > limit && hits.length > limit) {
+        const drawn = hits.slice(0, enough).map((hit) => ({ hit, lot: lot(hit.rows.rank[hit.row]) }));
+        hits = drawn.sort((p, q) => p.lot - q.lot).map(({ hit }) => hit);
+      }
       const n = Math.min(limit, hits.length);
       const out: Picked = {
         n,
@@ -140,7 +177,9 @@ function createStore(indexUrl: string, index: Index): VectorStore {
         rank: new Uint32Array(n),
         xy: new Float32Array(2 * n),
         vec: new Int8Array(n * dims),
-        complete: next >= todo.length && hits.length <= limit
+        complete,
+        whole: complete && !hidden && count === total,
+        partly
       };
       for (let i = 0; i < n; i++) {
         const { rows, row } = hits[i];
