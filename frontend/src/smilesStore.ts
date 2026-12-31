@@ -8,6 +8,7 @@
  * Chunks are fetched on first hover / click and cached for the session.
  */
 import { fetchGunzip } from './compactTiles';
+import { fetchFile } from './fetchFile';
 
 export type SmilesStoreIndex = {
   key: 'rank' | 'id';
@@ -81,7 +82,7 @@ export function loadSmilesStore(
   const indexUrl = new URL(rel, manifestUrl).href;
   let store = stores.get(indexUrl);
   if (!store) {
-    store = fetch(indexUrl)
+    store = fetchFile(indexUrl)
       .then(async (res) => {
         if (!res.ok) throw new Error(`SMILES index ${indexUrl}: HTTP ${res.status}`);
         return createStore(indexUrl, (await res.json()) as SmilesStoreIndex);

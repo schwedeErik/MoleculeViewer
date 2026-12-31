@@ -2,6 +2,7 @@ import { tableFromIPC } from 'apache-arrow';
 import { useEffect, useRef, useState } from 'react';
 import { decodeCompactTile, fetchGunzip } from './compactTiles';
 import { deepscatterTilesUrl } from './config';
+import { fetchFile } from './fetchFile';
 import { MAP_COLORS, RANK_SCALE, useTheme, type Theme } from './theme';
 
 type PreviewPoints = { x: Float32Array; y: Float32Array; rank: Float32Array };
@@ -15,7 +16,7 @@ export function loadRootTile(slug: string, order: string): Promise<PreviewPoints
   if (!p) {
     p = (async () => {
       const base = deepscatterTilesUrl(slug, order);
-      const manifest = await fetch(`${base}/manifest.json`).then((r) => (r.ok ? r.json() : null));
+      const manifest = await fetchFile(`${base}/manifest.json`).then((r) => (r.ok ? r.json() : null));
       let bytes: Uint8Array;
       if (manifest?.tile_format === 'ctile-v1') {
         bytes = decodeCompactTile(await fetchGunzip(`${base}/0/0/0${manifest.tile_suffix ?? '.ctile.gz'}`));

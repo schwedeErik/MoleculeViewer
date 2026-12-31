@@ -23,6 +23,7 @@ import {
   tableToIPC,
   vectorFromArray
 } from 'apache-arrow';
+import { fetchFile } from './fetchFile';
 
 const MAGIC = 'CTL1';
 const Q16_MAX = 65535;
@@ -43,7 +44,7 @@ type Header = {
 
 /** Fetch a file and gunzip it, unless the server already decoded it. */
 export async function fetchGunzip(url: string): Promise<Uint8Array> {
-  const res = await fetch(url);
+  const res = await fetchFile(url);
   if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
   const bytes = new Uint8Array(await res.arrayBuffer());
   const gzipped = bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
