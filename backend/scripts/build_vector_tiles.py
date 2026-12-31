@@ -1,4 +1,4 @@
-"""Write small vector files for the viewer's "Show similar groups" feature.
+"""Write small vector files for the viewer's "Group this view" feature.
 
 The viewer groups the molecules on screen by their high-dimensional vectors. Shipping
 full embeddings is too much (768 x float16 = 1.5 kB per molecule), and the Deepscatter

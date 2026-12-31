@@ -41,8 +41,8 @@ type Step = {
   places: Float32Array;
   /** These are their places on the map. */
   inPlace: boolean;
-  /** Groups that were selected, or 0 when the part is what was in view. */
-  groups: number;
+  /** Numbers of the colours of the groups that were selected; none when the part is what was in view. */
+  colors: number[];
   /** The view then. */
   bounds: Bounds;
   /** What is known already of further molecules, by their ranks: that they belong to the part, or not, with their places on the map. */
@@ -50,8 +50,10 @@ type Step = {
   refused: Map<number, [number, number]>;
 };
 /** What is grouped: the dots in view, all molecules of some groups of the whole map, or a part of the dots shown. */
-type Scope = { from: 'view' } | { from: 'map'; has: (rank: number) => boolean; groups: number; molecules: number } | Step;
+type Scope = { from: 'view' } | { from: 'map'; has: (rank: number) => boolean; colors: number[]; molecules: number } | Step;
 const VIEW: Scope = { from: 'view' };
+/** One of the steps that led to what is shown: into the view, or into groups with these colours. */
+export type PathStep = { colors: number[]; molecules: number };
 /** What the dots on screen were picked by; the view is that at the time. */
 type Origin = { bounds: Bounds; maxIx: number | null; budget: number; limit: number; scope: Scope };
 
@@ -82,10 +84,12 @@ export type UntangleState = {
   step: 'lists' | 'loading' | 'comparing' | 'grouping';
   /** Molecules being grouped, once they are loaded. */
   working: number;
-  /** Steps from the map to what is shown: 1 for the first groups, 0 for the map itself. */
-  depth: number;
-  /** The view has moved on since it was grouped, or another number of dots is asked for. */
+  /** Steps from the map to what is shown; none for the map itself. */
+  path: PathStep[];
+  /** The view on the map has moved on since it was grouped. */
   stale: boolean;
+  /** Another number of dots is asked for than was grouped. */
+  relimit: boolean;
   /** Dots in view, when that is only a part of those shown and can be grouped in a further step. */
   part: number | null;
   error: string | null;
@@ -117,6 +121,8 @@ export type UntangleState = {
   } | null;
   /** Groups the user selected, in this order. */
   selected: number[];
+  /** The user wants the dots rearranged, in this step and the next ones. */
+  arrange: boolean;
   /** Rearranged so that similar molecules sit together. */
   move: 'off' | 'running' | 'settling' | 'on';
   /** Rounds of the layout done so far. */
@@ -125,6 +131,8 @@ export type UntangleState = {
   goals: Goals;
   /** How well the dots met the goals before they were rearranged, and now. */
   shares: MoveReply['shares'];
+  /** How the share of similar molecules side by side has changed: after how many rounds it was how high. */
+  course: { rounds: number; near: number }[];
 };
 
 export type GroupedPoint = { rank: number; x: number; y: number };
@@ -134,18 +142,32 @@ const IDLE: UntangleState = {
   phase: 'off',
   step: 'loading',
   working: 0,
-  depth: 0,
+  path: [],
   stale: false,
+  relimit: false,
   part: null,
   error: null,
   result: null,
   selected: [],
+  arrange: false,
   move: 'off',
   rounds: 0,
   goals: BALANCED,
-  shares: null
+  shares: null,
+  course: []
 };
-const OFF: Partial<UntangleState> = { phase: 'off', depth: 0, stale: false, part: null, result: null, selected: [], move: 'off', shares: null };
+const OFF: Partial<UntangleState> = {
+  phase: 'off',
+  path: [],
+  stale: false,
+  relimit: false,
+  part: null,
+  result: null,
+  selected: [],
+  move: 'off',
+  shares: null,
+  course: []
+};
 
 const area = (b: Bounds) => (b.x[1] - b.x[0]) * (b.y[1] - b.y[0]);
 function shared(a: Bounds, b: Bounds): number {
@@ -173,8 +195,17 @@ function append<T extends Float32Array | Int8Array | Uint32Array>(one: T, other:
 
 /** The step before, if there was one. */
 const parentOf = ({ scope }: Origin) => (scope.from === 'step' ? scope.parent : null);
-/** Steps from the map to this one. */
-const depthOf = (level: Level): number => 1 + (parentOf(level) ? depthOf(parentOf(level)!) : 0);
+/** An error with a message that is written for the user. */
+class Told extends Error {}
+
+/** All levels from the first groups to this one. */
+function chainOf(level: Level): Level[] {
+  const chain = [level];
+  for (let up = parentOf(level); up; up = parentOf(up)) chain.unshift(up);
+  return chain;
+}
+const pathOf = (level: Level): PathStep[] =>
+  chainOf(level).map(({ scope, points }) => ({ colors: scope.from === 'view' ? [] : scope.colors, molecules: points.n }));
 
 export function groupColor(theme: Theme, number: number): string {
   return GROUP_COLORS[theme][number % GROUP_COLORS[theme].length];
@@ -296,7 +327,6 @@ export function useUntangle({
     run.current++;
     interrupt();
     active.current = false;
-    together.current = false;
     for (let level = current.current; level; level = parentOf(level)) dismiss(level.worker);
     current.current = null;
     selected.current = [];
@@ -311,7 +341,7 @@ export function useUntangle({
       drop();
       store.current = next;
       lists.current = nextLists;
-      setState({ ...IDLE, available: next !== null, goals: goals.current });
+      setState({ ...IDLE, available: next !== null, goals: goals.current, arrange: together.current });
     },
     [drop]
   );
@@ -352,14 +382,14 @@ export function useUntangle({
       const byView = from?.scope.from === 'view' && stateRef.current.move === 'off';
       const stale =
         from !== null &&
-        ((byView &&
-          (shared(view.bounds, from.bounds) < 0.75 * area(view.bounds) ||
-            // Zoomed in, and there are more molecules here than were grouped.
-            (!from.points.whole && area(view.bounds) < 0.4 * area(from.bounds)) ||
-            // The map now draws other dots than were grouped.
-            (budget !== from.budget && store.current.estimate(view.bounds) > Math.min(budget, from.budget)))) ||
-          // Another number of them would be grouped now.
-          (limitRef.current !== from.limit && (limitRef.current < from.points.n || !from.points.complete)));
+        byView &&
+        (shared(view.bounds, from.bounds) < 0.75 * area(view.bounds) ||
+          // Zoomed in, and there are more molecules here than were grouped.
+          (!from.points.whole && area(view.bounds) < 0.4 * area(from.bounds)) ||
+          // The map now draws other dots than were grouped.
+          (budget !== from.budget && store.current.estimate(view.bounds) > Math.min(budget, from.budget)));
+      const relimit =
+        from !== null && limitRef.current !== from.limit && (limitRef.current < from.points.n || !from.points.complete);
       let part: number | null = null;
       if (from && !byView && overlay.current) {
         const places = overlay.current.places();
@@ -367,7 +397,7 @@ export function useUntangle({
         for (let i = 0; i < from.points.n; i++) part += Number(isIn(view.bounds, places, i));
         if (part > ALL_IN_VIEW * from.points.n) part = null;
       }
-      patch({ stale, part, error: null }); // an error was about the earlier view
+      patch({ stale, relimit, part, error: null }); // an error was about the earlier view
       if (from && !byView) return;
       // Fetch ahead so the button answers quickly.
       if (!loadingRef.current && (inViewRef.current ?? Infinity) <= AHEAD_IN_VIEW) {
@@ -381,7 +411,7 @@ export function useUntangle({
   }, [patch, plot]);
 
   // The count follows the detail slider a moment later, and it decides whether to fetch ahead.
-  useEffect(onViewChange, [budget, limit, inView, loading, state.move, state.depth, onViewChange]);
+  useEffect(onViewChange, [budget, limit, inView, loading, state.move, state.path, onViewChange]);
 
   /** Draw a level, at the place ``t`` in the movement ``to`` where its dots were rearranged. */
   const draw = useCallback(
@@ -393,7 +423,9 @@ export function useUntangle({
         () => readMapView(plot.current),
         () => diameterRef.current(),
         (t) => {
-          if (slider.current) slider.current.value = String(t);
+          if (!slider.current) return;
+          slider.current.value = String(t);
+          slider.current.style.setProperty('--fill', String(t));
         }
       );
       overlay.current.select(selected.current);
@@ -429,8 +461,8 @@ export function useUntangle({
       );
 
       if (deeper) {
-        const { result, selected: groupsLeft, move, rounds, shares } = stateRef.current;
-        const state = { result, selected: groupsLeft, move, rounds, shares };
+        const { result, selected: groupsLeft, move, rounds, shares, course } = stateRef.current;
+        const state = { result, selected: groupsLeft, move, rounds, shares, course };
         old.left = { ...overlay.current!.halt(), state };
         old.worker?.postMessage({ id: run.current, type: 'rest' } satisfies WorkerRequest);
         selected.current = []; // they are taken apart now
@@ -466,15 +498,17 @@ export function useUntangle({
       draw(level);
       patch({
         phase: 'on',
-        depth: depthOf(level),
+        path: pathOf(level),
         stale: false,
+        relimit: false,
         part: null,
         move: 'off',
         shares: null,
+        course: [],
         selected: selected.current,
         result: {
           shown: points.n,
-          selection: scope.from === 'map' ? { groups: scope.groups, molecules: scope.molecules } : null,
+          selection: scope.from === 'map' ? { groups: scope.colors.length, molecules: scope.molecules } : null,
           added: scope.from === 'step' ? points.n - Math.min(points.n, scope.part.length) : 0,
           complete: points.complete,
           whole: points.whole,
@@ -519,13 +553,22 @@ export function useUntangle({
           console.warn('Rearranging failed', data.error);
           void overlay.current?.moveTo(0);
           together.current = false;
-          patch({ move: 'off', shares: null, error: data.error });
+          patch({ arrange: false, move: 'off', shares: null, course: [], error: `Arranging failed (${data.error}). Switch it on to try again.` });
         } else if (data.type === 'move') {
           overlay.current?.follow(data.xy, data.done);
           if (data.done) w.removeEventListener('message', onMessage);
           // Not on every round: each change draws the whole page again.
           if (data.shares || data.rounds % SHOW_EVERY === 0) {
-            patch({ rounds: data.rounds, ...(data.shares && { shares: data.shares }), ...(data.done && { move: 'on' }) });
+            const { rounds, shares, done } = data;
+            setState((s) => ({
+              ...s,
+              rounds,
+              ...(shares && {
+                shares,
+                course: [...(s.course.length ? s.course : [{ rounds: 0, near: shares.before.near }]), { rounds, near: shares.now.near }]
+              }),
+              ...(done && { move: 'on' })
+            }));
           }
         }
       };
@@ -534,7 +577,7 @@ export function useUntangle({
       w.postMessage({ id, type: 'move', from: stopped, goals: goals.current } satisfies WorkerRequest);
       together.current = true;
       if (current.current!.inPlace) host.current?.setAttribute('data-untangled', 'moved');
-      patch({ move: 'running', error: null, ...(from === 'start' && { rounds: 0, shares: null }) });
+      patch({ arrange: true, move: 'running', error: null, ...(from === 'start' && { rounds: 0, shares: null, course: [] }) });
     },
     [host, patch]
   );
@@ -551,15 +594,15 @@ export function useUntangle({
       const { scope, bounds } = steps[0].parent;
       let left = Array.from({ length: n }, (_, i) => i).filter((i) => (scope.from === 'map' ? scope.has(rank[i]) : isIn(bounds, xy, i)));
       let places: Float32Array = new Float32Array(0);
-      for (const { parent, inPlace, groups, bounds, fit, refused } of steps) {
+      for (const { parent, inPlace, colors, bounds, fit, refused } of steps) {
         const last = parent === step.parent;
         // Only the last one says where they start.
         const open = last ? left : left.filter((i) => !fit.has(rank[i]));
         if (open.length === 0) continue;
         places = pick(xy, 2, open);
         let fits = (at: number) => isIn(bounds, places, at);
-        if (!inPlace || groups > 0) {
-          if (!parent.worker) throw new Error('The step before is no longer there.');
+        if (!inPlace || colors.length > 0) {
+          if (!parent.worker) throw new Told('The step before is no longer there.');
           const next = (await ask(parent.worker, { id, type: 'sort', n: open.length, vec: pick(vec, dims, open) })).places;
           fits = (at) => !Number.isNaN(next[2 * at]);
           if (!inPlace) places = next;
@@ -584,7 +627,7 @@ export function useUntangle({
   const gatherStep = useCallback(
     async (step: Step, vectors: VectorStore, limit: number, id: number): Promise<{ points: Picked; home: Float32Array }> => {
       const { parent, part, places } = step;
-      if (!parent.worker) throw new Error('What these molecules look like is not known.');
+      if (!parent.worker) throw new Told('What these molecules look like is not known.');
       const { dims, vec } = await ask(parent.worker, { id, type: 'cut', part, most: limit, places });
       const own = part.subarray(0, limit);
       const { rank, xy } = parent.points;
@@ -676,14 +719,14 @@ export function useUntangle({
       if (id !== run.current) return;
       const { points, home } = found;
       if (points.n < MIN_POINTS) {
-        if (scope.from === 'step') throw new Error('There are too few molecules here for another step.');
-        throw new Error(points.partly ? 'Too few dots here have fingerprints yet: zoom out a little.' : 'Too few dots in view to group.');
+        if (scope.from === 'step') throw new Told('There are too few molecules here for another step.');
+        throw new Told(points.partly ? 'Too few dots here have fingerprints yet: zoom out a little.' : 'Too few dots in view to group.');
       }
       const loadMs = performance.now() - start;
       const { n, dims, vec, ...rest } = points;
       patch({ step: 'comparing', working: n });
       /** Selected groups can be anywhere, and small. */
-      const aim = () => (scope.from === 'step' && scope.groups > 0 && host.current ? viewOf(plot.current, host.current, home) : null);
+      const aim = () => (scope.from === 'step' && scope.colors.length > 0 && host.current ? viewOf(plot.current, host.current, home) : null);
       const { x } = aim() ?? bounds;
       const worker = hire();
       const onProgress = () => {
@@ -720,7 +763,8 @@ export function useUntangle({
         setState((s) => ({ ...s, result: s.result && { ...s.result, details: 'missing' } }));
         return;
       }
-      const error = e instanceof Error ? e.message : String(e);
+      const error =
+        e instanceof Told ? e.message : `Finding groups failed (${e instanceof Error ? e.message : e}). Check your connection and try again.`;
       if (current.current) return patch({ phase: 'on', error });
       drop();
       patch({ ...OFF, error });
@@ -736,7 +780,7 @@ export function useUntangle({
 
   /** Group only the molecules of some groups of the whole map, wherever they are. */
   const groupPicked = useCallback(
-    (has: (rank: number) => boolean, groups: number, molecules: number) => group({ from: 'map', has, groups, molecules }),
+    (has: (rank: number) => boolean, colors: number[], molecules: number) => group({ from: 'map', has, colors, molecules }),
     [group]
   );
 
@@ -754,7 +798,8 @@ export function useUntangle({
       const part = Int32Array.from(parent.group.keys()).filter((i) =>
         by === 'selected' ? groups.has(parent.group[i]) : isIn(bounds, places, i)
       );
-      const step = { parent, part, places, inPlace, groups: by === 'selected' ? groups.size : 0, bounds };
+      const colors = by === 'selected' ? selected.current.map((g) => parent.colors[g]) : [];
+      const step = { parent, part, places, inPlace, colors, bounds };
       await group({ from: 'step', ...step, fit: new Set(), refused: new Map() });
     },
     [group, pause, plot]
@@ -785,9 +830,21 @@ export function useUntangle({
     level?.worker?.postMessage({ id, type: 'cancel' } satisfies WorkerRequest);
     if (level?.inPlace) host.current?.setAttribute('data-untangled', 'groups');
     together.current = false;
-    patch({ move: 'off', shares: null });
+    patch({ arrange: false, move: 'off', shares: null, course: [] });
     void overlay.current?.moveTo(0);
   }, [host, patch]);
+
+  /** Rearrange the dots or put them back; without groups yet, it goes for those to come. */
+  const setArrange = useCallback(
+    (on: boolean) => {
+      together.current = on;
+      patch({ arrange: on });
+      const { result, move } = stateRef.current;
+      if (!on && move !== 'off') moveBack();
+      if (on && move === 'off' && result?.details === 'ready') startMoving('start');
+    },
+    [moveBack, patch, startMoving]
+  );
 
   /** Change how much each goal matters. Dots that have moved go on from where they are, also after a stop. */
   const setGoals = useCallback(
@@ -809,10 +866,9 @@ export function useUntangle({
     interrupt();
     active.current = false;
     if (level && layer) {
-      patch({ phase: 'returning', depth: 0 });
+      patch({ phase: 'returning', path: [] });
       level.worker?.postMessage({ id, type: 'cancel' } satisfies WorkerRequest);
-      let root = level;
-      for (let up = parentOf(root); up; up = parentOf(up)) root = up;
+      const [root] = chainOf(level);
       selected.current = [];
       const { move } = stateRef.current;
       if (move !== 'off' || !level.inPlace) {
@@ -837,27 +893,31 @@ export function useUntangle({
     patch(OFF);
   }, [draw, drop, host, interrupt, patch, plot]);
 
-  /** Undo the last step: its dots go back to where it began, and the others are there again. */
-  const stepBack = useCallback(async () => {
+  /** Go back to an earlier step, by the number of steps that led to it: everything is as it was left. 0 is the map. */
+  const goTo = useCallback(async (depth: number) => {
     const level = current.current;
-    const parent = level && parentOf(level);
     const layer = overlay.current;
-    if (!level || !parent?.left || !layer) return restore();
+    const chain = level ? chainOf(level) : [];
+    const target = chain[depth - 1];
+    if (!level || !target?.left || !layer) return restore();
+    const next = chain[depth];
     const id = ++run.current;
     interrupt();
     active.current = false;
     patch({ phase: 'returning' });
     level.worker?.postMessage({ id, type: 'cancel' } satisfies WorkerRequest);
     layer.halt();
-    flyTo(plot.current, level.bounds);
-    if (stateRef.current.move !== 'off') await layer.moveTo(0);
+    flyTo(plot.current, next.bounds);
+    // The dots of the last step go back to where it began, which is where they are in the one before.
+    if (next !== level) await layer.fadeOut();
+    else if (stateRef.current.move !== 'off') await layer.moveTo(0);
     if (id !== run.current) return;
-    const { to, t, state } = parent.left;
-    dismiss(level.worker);
+    const { to, t, state } = target.left;
+    for (const { worker } of chain.slice(depth)) dismiss(worker);
     selected.current = state.selected ?? [];
     together.current = state.move !== 'off';
-    draw(parent, state.move === 'off' ? parent.home : to, t);
-    patch({ ...state, phase: 'on', depth: depthOf(parent), stale: false, part: null, error: null });
+    draw(target, state.move === 'off' ? target.home : to, t);
+    patch({ ...state, phase: 'on', path: pathOf(target), arrange: together.current, stale: false, relimit: false, part: null, error: null });
     onViewChange();
   }, [dismiss, draw, interrupt, onViewChange, patch, plot, restore]);
 
@@ -896,6 +956,9 @@ export function useUntangle({
     [selectGroups]
   );
 
+  /** Group of the molecule with this rank, or -1. */
+  const groupWith = useCallback((rank: number) => current.current?.group[current.current.points.rank.indexOf(rank)] ?? -1, []);
+
   /** Make one group stand out while its card is under the pointer; -1 clears. */
   const focusGroup = useCallback((group: number) => overlay.current?.focus(group), []);
 
@@ -908,11 +971,11 @@ export function useUntangle({
   useEffect(() => {
     if (state.phase !== 'on') return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') void stepBack();
+      if (e.key === 'Escape') void goTo(stateRef.current.path.length - 1);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [state.phase, stepBack]);
+  }, [state.phase, goTo]);
 
   useEffect(
     () => () => {
@@ -924,5 +987,5 @@ export function useUntangle({
     [drop]
   );
 
-  return { state, active, setStore, onViewChange, showGroups, groupPicked, groupPart, cancel, startMoving, stopMoving, moveBack, setGoals, scrub, slider, trails, setTrails, restore, stepBack, pointAt, clickAt, selectGroups, focusGroup };
+  return { state, active, setStore, onViewChange, showGroups, groupPicked, groupPart, cancel, startMoving, stopMoving, setArrange, setGoals, scrub, slider, trails, setTrails, goTo, pointAt, clickAt, selectGroups, focusGroup, groupWith };
 }

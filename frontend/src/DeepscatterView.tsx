@@ -15,7 +15,7 @@ import { compactTileProxy, groupNames } from './compactTiles';
 import { loadSmilesStore, type SmilesStore } from './smilesStore';
 import { useAppStore } from './store';
 import { MAP_COLORS, PLAIN_COLOR, RANK_SCALE, rankGradient, useTheme, type Theme } from './theme';
-import { BackIcon, CloseIcon, ThemeToggle, Wordmark } from './ui';
+import { BackIcon, CloseIcon, Slider, ThemeToggle, Wordmark } from './ui';
 import {
   computeAutoPrefs,
   enableHiDpiCanvas,
@@ -23,7 +23,8 @@ import {
   initialMaxPoints, pointDiameter, rankSizeEncoding, ZOOM_BALANCE, type Sample } from './autoDensity';
 import { coreBounds, loadRootTile } from './DatasetPreview';
 import type { DatasetInfo } from './types';
-import { GroupsPanel, UntanglePanel } from './untangle/UntanglePanel';
+import { Dock } from './untangle/Dock';
+import { GroupsPanel, summaryOf } from './untangle/GroupsPanel';
 import { loadOverview, overviewColors, type Overview } from './untangle/overview';
 import { LIMITS, useUntangle } from './untangle/useUntangle';
 import { loadNeighbourStore } from './untangle/neighbourStore';
@@ -847,7 +848,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   // Recolour the map when the theme or what the colours mean changes, or a group is to stand out.
   // Under the groups of a single view it goes back to the rank (or to one colour): two sets of
   // groups would mix.
-  const viewGrouped = untangle.state.depth > 0;
+  const viewGrouped = untangle.state.path.length > 0;
   const chosenGroups = useMemo(() => (focusedGroup >= 0 ? [focusedGroup] : selectedGroups), [focusedGroup, selectedGroups]);
   useEffect(() => {
     const plot = plotRef.current;
@@ -863,12 +864,22 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   }, [theme, plotReady, shownOverview, viewGrouped, chosenGroups]);
 
   /** The selected groups, of the view when that is grouped and else of the whole map, and all their molecules. */
-  const selectable = viewGrouped ? untangle.state.result : shownOverview;
+  const grouped = untangle.state.result;
+  const shownGroups = viewGrouped ? grouped : plotReady ? shownOverview : null;
   const picked = viewGrouped ? untangle.state.selected : selectedGroups;
   const selection =
-    selectable && picked.length > 0
-      ? { groups: picked.length, molecules: picked.reduce((sum, g) => sum + selectable.groups[g].size, 0) }
+    shownGroups && picked.length > 0
+      ? { groups: picked.length, molecules: picked.reduce((sum, g) => sum + shownGroups.groups[g].size, 0) }
       : null;
+  /** Group of the dot under the pointer, or -1. */
+  const pointedGroup = !hover ? -1 : viewGrouped ? untangle.groupWith(hover.rank) : (shownOverview?.groupOf(hover.rank) ?? -1);
+  /** The dots change or move then, so the molecule under the pointer is another one. */
+  const quietly =
+    <Args extends unknown[]>(act: (...args: Args) => unknown) =>
+    (...args: Args) => {
+      clearHover();
+      void act(...args);
+    };
 
   const focusTimerRef = useRef<number | undefined>(undefined);
   const focusOverviewGroup = useCallback((group: number) => {
@@ -950,7 +961,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       className="color-switch"
       title="Groups: molecules that are really similar share a colour, worked out for the whole map. Rank: how representative a molecule is."
     >
-      <span id="color-label">Colour by</span>
+      <span id="color-label">Colours show</span>
       <div className="segmented" role="group" aria-labelledby="color-label">
         {(['groups', 'rank'] as const).map((by) => (
           <button key={by} type="button" aria-pressed={colorBy === by} onClick={() => setColorBy(by)}>
@@ -1004,88 +1015,88 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
           )}
         </div>
 
-        {ranked && (
-          <div
-            className="toolbar-group"
-            title="Ranked: representative molecules load first. Shuffled: the same molecules in random order, as a baseline for comparison."
-          >
-            <span className="toolbar-label" id="order-label">
-              Load order
-            </span>
-            <div className="segmented" role="group" aria-labelledby="order-label">
-              <button
-                type="button"
-                aria-pressed={order === 'ranked'}
-                disabled={!ordersAvailable.includes('ranked')}
-                onClick={() => setOrder('ranked')}
-              >
-                Ranked
-              </button>
-              <button
-                type="button"
-                aria-pressed={order === 'shuffled'}
-                disabled={!ordersAvailable.includes('shuffled')}
-                onClick={() => setOrder('shuffled')}
-              >
-                Shuffled
-              </button>
+        <div className="toolbar-settings">
+          {ranked && (
+            <div
+              className="toolbar-group"
+              title="Ranked: representative molecules load first. Shuffled: the same molecules in random order, as a baseline for comparison."
+            >
+              <span className="toolbar-label" id="order-label">
+                Load order
+              </span>
+              <div className="segmented" role="group" aria-labelledby="order-label">
+                <button
+                  type="button"
+                  aria-pressed={order === 'ranked'}
+                  disabled={!ordersAvailable.includes('ranked')}
+                  onClick={() => setOrder('ranked')}
+                >
+                  Ranked
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={order === 'shuffled'}
+                  disabled={!ordersAvailable.includes('shuffled')}
+                  onClick={() => setOrder('shuffled')}
+                >
+                  Shuffled
+                </button>
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        <label
-          className="toolbar-group"
-          title={
-            'How many molecules to show in the current view. ' +
-            (ranked
-              ? 'Molecules load in rank order, so a low target shows only the most representative ones.'
-              : 'Molecules load in random order, so a low target shows a fair sample.')
-          }
-        >
-          <span className="toolbar-label">Detail</span>
-          <input
-            type="range"
-            min={1}
-            max={LOD_STEP_COUNT}
-            step={1}
-            value={exact ? lodLevelFromBudget(groupLimit) : lodLevel}
-            onChange={(e) => {
-              setExact(false);
-              setLodLevel(clampLodLevel(Number(e.target.value)));
-            }}
-            {...stopMapGesture}
-          />
-          <span className="toolbar-value">
-            {exact ? 'Exactly' : 'Target'} {formatCount(maxPoints)}
-            {inView != null && (
-              <span className="toolbar-muted">, {exact ? inView.toLocaleString() : formatCount(inView)} in view</span>
-            )}
-          </span>
-        </label>
+          <label
+            className="toolbar-group"
+            title={
+              'How many molecules to show in the current view. ' +
+              (ranked
+                ? 'Molecules load in rank order, so a low target shows only the most representative ones.'
+                : 'Molecules load in random order, so a low target shows a fair sample.')
+            }
+          >
+            <span className="toolbar-label">Detail</span>
+            <Slider
+              min={1}
+              max={LOD_STEP_COUNT}
+              step={1}
+              value={exact ? lodLevelFromBudget(groupLimit) : lodLevel}
+              onChange={(e) => {
+                setExact(false);
+                setLodLevel(clampLodLevel(Number(e.target.value)));
+              }}
+              {...stopMapGesture}
+            />
+            <span className="toolbar-value">
+              {exact ? `Exactly ${maxPoints.toLocaleString()}` : `Target ${formatCount(maxPoints)}`}
+              {inView != null && (!exact || inView < maxPoints) && (
+                <span className="toolbar-muted">, {exact ? inView.toLocaleString() : formatCount(inView)} in view</span>
+              )}
+            </span>
+          </label>
 
-        <label
-          className="toolbar-group"
-          title={
-            'Point size and opacity adapt to how densely points fill the screen' +
-            (ranked ? '; top-ranked molecules are drawn larger' : '') +
-            '. Use this to fine-tune.'
-          }
-        >
-          <span className="toolbar-label">Point size</span>
-          <input
-            type="range"
-            min={0.5}
-            max={2}
-            step={0.25}
-            value={pointSize}
-            onChange={(e) => setPointSize(Number(e.target.value))}
-            style={{ width: 80 }}
-            {...stopMapGesture}
-          />
-          <span className="toolbar-value" style={{ minWidth: '3.6em' }}>
-            {pointSize === 1 ? 'Auto' : `Auto ×${pointSize}`}
-          </span>
-        </label>
+          <label
+            className="toolbar-group"
+            title={
+              'Point size and opacity adapt to how densely points fill the screen' +
+              (ranked ? '; top-ranked molecules are drawn larger' : '') +
+              '. Use this to fine-tune.'
+            }
+          >
+            <span className="toolbar-label">Point size</span>
+            <Slider
+              min={0.5}
+              max={2}
+              step={0.25}
+              value={pointSize}
+              onChange={(e) => setPointSize(Number(e.target.value))}
+              style={{ width: 80 }}
+              {...stopMapGesture}
+            />
+            <span className="toolbar-value" style={{ minWidth: '3.6em' }}>
+              {pointSize === 1 ? 'Auto' : `Auto ×${pointSize}`}
+            </span>
+          </label>
+        </div>
 
         <div className="toolbar-spacer" />
 
@@ -1274,118 +1285,95 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
           </aside>
         )}
 
-        {plotReady && (
-          <UntanglePanel
-            state={untangle.state}
-            inView={inView}
-            limit={groupLimit}
-            onLimit={setGroupLimit}
-            exact={exact}
-            onExact={setExact}
-            overview={shownOverview !== null}
-            onShow={() => {
-              clearHover();
-              void untangle.showGroups();
-            }}
-            selection={selection}
-            onSelection={() => {
-              clearHover();
-              if (viewGrouped) void untangle.groupPart('selected');
-              else if (shownOverview && selection) {
-                const chosen = new Set(selectedGroups);
-                const { groupOf } = shownOverview;
-                void untangle.groupPicked((rank) => chosen.has(groupOf(rank)), selection.groups, selection.molecules);
+        <div className="group-ui">
+          {shownGroups && (
+            <GroupsPanel
+              groups={shownGroups.groups}
+              summary={
+                viewGrouped
+                  ? summaryOf(untangle.state)
+                  : `${shownGroups.groups.reduce((sum, { size }) => sum + size, 0).toLocaleString()} molecules in the whole map`
               }
-            }}
-            onPart={() => {
-              clearHover();
-              void untangle.groupPart('view');
-            }}
-            onStepBack={() => {
-              clearHover();
-              void untangle.stepBack();
-            }}
-            onCancel={untangle.cancel}
-            onMove={(from) => {
-              clearHover();
-              untangle.startMoving(from);
-            }}
-            onStop={untangle.stopMoving}
-            onBack={() => {
-              clearHover();
-              untangle.moveBack();
-            }}
-            onScrub={(t) => {
-              clearHover();
-              untangle.scrub(t);
-            }}
-            onGoals={(goals) => {
-              clearHover();
-              untangle.setGoals(goals);
-            }}
-            slider={untangle.slider}
-            trails={untangle.trails}
-            onTrails={untangle.setTrails}
-            onRestore={() => {
-              clearHover();
-              void untangle.restore();
-            }}
-          />
-        )}
+              details={grouped && viewGrouped ? `Loaded in ${Math.round(grouped.loadMs)} ms, computed in ${Math.round(grouped.computeMs)} ms` : undefined}
+              selected={picked}
+              pointed={pointedGroup}
+              head={colorSwitch}
+              path={untangle.state.path}
+              busy={untangle.state.phase !== 'on'}
+              apart={!viewGrouped && shownOverview?.apart}
+              loading={viewGrouped && grouped?.details === 'loading'}
+              lookupSmiles={lookupSmiles}
+              onFocus={viewGrouped ? untangle.focusGroup : focusOverviewGroup}
+              onSelect={viewGrouped ? untangle.selectGroups : setSelectedGroups}
+              onGoTo={quietly(untangle.goTo)}
+            />
+          )}
 
-        {viewGrouped && untangle.state.result && (
-          <GroupsPanel
-            groups={untangle.state.result.groups}
-            selected={untangle.state.selected}
-            loading={untangle.state.result.details === 'loading'}
-            lookupSmiles={lookupSmiles}
-            onFocus={untangle.focusGroup}
-            onSelect={untangle.selectGroups}
-          />
-        )}
-
-        {plotReady && shownOverview && !viewGrouped && (
-          <GroupsPanel
-            overview={colorSwitch || true}
-            apart={shownOverview.apart}
-            groups={shownOverview.groups}
-            selected={selectedGroups}
-            lookupSmiles={lookupSmiles}
-            onFocus={focusOverviewGroup}
-            onSelect={setSelectedGroups}
-          />
-        )}
-
-        {plotReady && ranked && maxRankShown > 0 && !viewGrouped && !shownOverview && (
-          <div data-ds-ui={colorSwitch ? '' : undefined} className="float-panel map-legend" aria-label="Colour legend">
-            {colorSwitch}
-            <div className="legend-title">
-              <span>Rank (log scale)</span>
-              <span>1 is most representative</span>
-            </div>
-            <div className="legend-bar" style={{ background: rankGradient(theme) }} />
-            <div className="legend-ends">
-              <span>1</span>
-              {maxRankShown >= 1000 && <span>{Math.round(Math.sqrt(maxRankShown)).toLocaleString()}</span>}
-              <span>{maxRankShown.toLocaleString()}</span>
-            </div>
-            {liveIx != null && (
-              <div style={{ marginTop: 8 }}>
-                {order === 'shuffled' ? (
-                  <>
-                    Loaded: first {Math.min(liveIx, maxRankShown).toLocaleString()} of{' '}
-                    {maxRankShown.toLocaleString()} in shuffled order
-                  </>
-                ) : (
-                  <>
-                    Loaded: top {Math.min(liveIx, maxRankShown).toLocaleString()} of{' '}
-                    {maxRankShown.toLocaleString()} by rank
-                  </>
+          {plotReady && ranked && maxRankShown > 0 && !viewGrouped && !shownOverview && (
+            <div data-ds-ui={colorSwitch ? '' : undefined} className="float-panel map-legend" aria-label="Colour legend">
+              {colorSwitch}
+              <div className="legend-body">
+                <div className="legend-title">
+                  <span>Rank (log scale)</span>
+                  <span>1 is most representative</span>
+                </div>
+                <div className="legend-bar" style={{ background: rankGradient(theme) }} />
+                <div className="legend-ends">
+                  <span>1</span>
+                  {maxRankShown >= 1000 && <span>{Math.round(Math.sqrt(maxRankShown)).toLocaleString()}</span>}
+                  <span>{maxRankShown.toLocaleString()}</span>
+                </div>
+                {liveIx != null && (
+                  <div style={{ marginTop: 8 }}>
+                    {order === 'shuffled' ? (
+                      <>
+                        Loaded: first {Math.min(liveIx, maxRankShown).toLocaleString()} of{' '}
+                        {maxRankShown.toLocaleString()} in shuffled order
+                      </>
+                    ) : (
+                      <>
+                        Loaded: top {Math.min(liveIx, maxRankShown).toLocaleString()} of{' '}
+                        {maxRankShown.toLocaleString()} by rank
+                      </>
+                    )}
+                  </div>
                 )}
               </div>
-            )}
-          </div>
-        )}
+            </div>
+          )}
+
+          {plotReady && (
+            <Dock
+              state={untangle.state}
+              inView={inView}
+              limit={groupLimit}
+              onLimit={setGroupLimit}
+              exact={exact}
+              onExact={setExact}
+              selection={selection}
+              onView={quietly((from: 'map' | 'step') => (from === 'map' ? untangle.showGroups() : untangle.groupPart('view')))}
+              onSelected={quietly(() => {
+                if (viewGrouped) void untangle.groupPart('selected');
+                else if (shownOverview && selection) {
+                  const chosen = new Set(selectedGroups);
+                  const { groupOf, groups } = shownOverview;
+                  const colors = selectedGroups.map((g) => groups[g].color);
+                  void untangle.groupPicked((rank) => chosen.has(groupOf(rank)), colors, selection.molecules);
+                }
+              })}
+              onRegroup={quietly(untangle.showGroups)}
+              onCancel={untangle.cancel}
+              onArrange={quietly(untangle.setArrange)}
+              onContinue={quietly(() => untangle.startMoving('here'))}
+              onStop={untangle.stopMoving}
+              onScrub={quietly(untangle.scrub)}
+              onGoals={quietly(untangle.setGoals)}
+              slider={untangle.slider}
+              trails={untangle.trails}
+              onTrails={untangle.setTrails}
+            />
+          )}
+        </div>
       </div>
     </div>
   );

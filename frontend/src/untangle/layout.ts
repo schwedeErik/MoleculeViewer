@@ -34,6 +34,12 @@ export type Pulls = { near: number; middle: number; spring: number };
 const BALANCED_PULLS: Pulls = { near: 1, middle: 0.25, spring: 0.75 };
 /** The end of the scale is this many times stronger than its middle, and the start this many times weaker. */
 const RANGE = 8;
+/**
+ * The other two pulls never get weaker than this, compared with the balanced mix. Without them the dots
+ * drift apart, and fewer similar molecules end up side by side: 18% instead of 28% in a view of 2,000.
+ */
+const LEAST_MIDDLE = 1 / 4;
+const LEAST_SPRING = 1 / 2;
 /** Mid-near pairs per molecule, and how many random molecules each is chosen from (both as in PaCMAP). */
 export const MIDDLE = 5;
 const CANDIDATES = 6;
@@ -59,12 +65,10 @@ const JUDGED = 2000;
 /** The pulls that serve the goals, as strong as they can be without making the dots jump. */
 export function pullsFor({ near, overall, stay }: Goals): Pulls {
   const [a, b, c] = [near, overall, stay].map((goal) => RANGE ** (2 * goal - 1));
-  const most = Math.min(1 / a, RANGE / b, RANGE / c);
-  return {
-    near: BALANCED_PULLS.near * a * most,
-    middle: BALANCED_PULLS.middle * b * most,
-    spring: BALANCED_PULLS.spring * c * most
-  };
+  const middle = Math.max(b / a, LEAST_MIDDLE);
+  const spring = Math.max(c / a, LEAST_SPRING);
+  const most = Math.min(1, RANGE / middle, RANGE / spring);
+  return { near: BALANCED_PULLS.near * most, middle: BALANCED_PULLS.middle * middle * most, spring: BALANCED_PULLS.spring * spring * most };
 }
 
 /** UMAP's symmetric edge weights: each point's neighbours, scaled to its own local distances. */

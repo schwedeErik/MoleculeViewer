@@ -1,6 +1,6 @@
 """Group a whole map once, so the viewer can colour its overview by similarity.
 
-"Show similar groups" works out the groups of the dots on screen in the browser, which takes at
+"Group this view" works out the groups of the dots on screen in the browser, which takes at
 most 20,000 of them. The view a map opens with has more. This script groups all molecules
 beforehand: Leiden (the viewer's own code, ``frontend/src/untangle/groups.ts``) on the graph of
 each molecule's 15 most similar ones. The viewer does the same for small views, and reaches the
