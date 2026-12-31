@@ -109,6 +109,24 @@ function paintMapBackground(container: HTMLElement | null, theme: Theme) {
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 }
 
+/** Shown instead of regl's message when the browser gives no (or no longer a) WebGL context. */
+const NO_GRAPHICS = 'no graphics';
+
+/**
+ * Close a map and give its WebGL context back. Deepscatter's own destroy keeps
+ * the context, about 140 MB each, until the page is reloaded; after a few
+ * switches between maps that can crash the browser's graphics process.
+ */
+function closePlot(plot: InstanceType<typeof Scatterplot> | null) {
+  const gl = (plot as unknown as { _renderer?: { regl?: { _gl?: WebGLRenderingContext } } } | null)?._renderer?.regl?._gl;
+  try {
+    plot?.destroy?.();
+  } catch {
+    /* ignore */
+  }
+  gl?.getExtension('WEBGL_lose_context')?.loseContext();
+}
+
 function structureSvgUrl(slug: string, moleculeId: number, width: number, height: number): string | null {
   if (isStatic || !apiBase) return null;
   return (
@@ -528,6 +546,14 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
         plot = new Scatterplot(el, width, height);
         plotRef.current = plot;
         const renderScale = enableHiDpiCanvas(el, width, height);
+        el.querySelector('#container-for-webgl-canvas canvas')?.addEventListener('webglcontextlost', () => {
+          if (cancelled) return; // closed on purpose
+          readyRef.current = false;
+          setPlotReady(false);
+          setUntangleStore(null);
+          setStatus('');
+          setError(NO_GRAPHICS);
+        });
         if (tileFormat === 'ctile-v1') {
           // Compact gzip tiles: decoded to ordinary Arrow tiles before Deepscatter sees them.
           (plot as unknown as { tileProxy: unknown }).tileProxy = compactTileProxy(tileSuffix);
@@ -556,10 +582,12 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
             size: rankSizeEncoding(maxRank)
           }
         });
+        if (cancelled) {
+          closePlot(plot); // its renderer may not have existed yet when the map was left
+          return;
+        }
         maxRankRef.current = maxRank;
         lastAutoRef.current = null;
-
-        if (cancelled) return;
 
         installDeepscatterBigIntFix(plot);
         adaptRendererToScale(plot, renderScale);
@@ -650,10 +678,12 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
         setStatus('');
         setLiveIx(readLiveMaxIx(plot));
       } catch (e) {
-        console.error('Deepscatter load failed', e);
-        if (!cancelled) {
+        if (cancelled) {
+          closePlot(plot);
+        } else {
+          console.error('Deepscatter load failed', e);
           const msg = e instanceof Error ? e.message : String(e);
-          setError(msg || 'Unknown Deepscatter error');
+          setError(/webgl/i.test(msg) ? NO_GRAPHICS : msg || 'Unknown Deepscatter error');
           setStatus('');
         }
       }
@@ -668,11 +698,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       setUntangleStore(null);
       pointUnderCursorRef.current = null;
       clearHover();
-      try {
-        plot?.destroy?.();
-      } catch {
-        /* ignore */
-      }
+      closePlot(plot);
       if (plotRef.current === plot) plotRef.current = null;
       el.replaceChildren();
     };
@@ -950,7 +976,21 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
           </div>
         )}
 
-        {error && <div className="map-error">The map could not be loaded: {error}</div>}
+        {error && (
+          <div data-ds-ui className="map-error" role="alert">
+            {error === NO_GRAPHICS ? (
+              <>
+                The browser's 3D graphics (WebGL) stopped working or are switched off, so the map cannot be drawn. Reloading
+                the page usually helps; if not, restart the browser.{' '}
+                <button type="button" className="btn" onClick={() => window.location.reload()}>
+                  Reload page
+                </button>
+              </>
+            ) : (
+              <>The map could not be loaded: {error}</>
+            )}
+          </div>
+        )}
 
         {tilesReady && !error && status && (
           <div className="float-panel map-loading" role="status">
