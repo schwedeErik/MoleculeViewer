@@ -11,7 +11,7 @@ import { UntangleOverlay, readMapView } from './overlay';
 import type { Bounds, Points, VectorStore } from './vectorStore';
 
 /** The user's choices for how many molecules are grouped at once at most; a fuller view uses a sample of this size. */
-export const LIMITS = [2_000, 5_000, 10_000, 20_000, 50_000, 100_000];
+export const LIMITS = [2_000, 5_000, 10_000, 20_000, 50_000, 100_000, 250_000];
 const MIN_POINTS = 30;
 /** Vectors of up to this many molecules are fetched before the user asks for them, in views with up to so many dots. */
 const AHEAD = 2_000;
@@ -217,7 +217,8 @@ export function useUntangle({
           else resolve(data as Awaited<ReturnType<typeof ask<Request>>>);
         };
         w.addEventListener('message', onMessage);
-        w.postMessage(request);
+        // The vectors of many molecules are large, and only the worker needs them.
+        w.postMessage(request, 'vec' in request ? [request.vec.buffer] : []);
       });
     },
     []

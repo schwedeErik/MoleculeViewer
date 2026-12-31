@@ -29,9 +29,9 @@ const WIDTH = 256;
 const LINK_WIDTH = 4096;
 /** Links of a molecule: its neighbours, and up to as many that have it as one. */
 const LINKS = 2 * K;
-/** A link is a number of 31 bits: the molecule, its cell, and whether it was not there in the last round. */
-const MOLECULE_BITS = 17;
-const CELL_BITS = 13;
+/** A link is a number of 31 bits: the molecule, its cell, and whether it was not there in the last round. Enough for 262,143 molecules. */
+const MOLECULE_BITS = 18;
+const CELL_BITS = 12;
 const NEW = 1 << (MOLECULE_BITS + CELL_BITS);
 const MOLECULE = (1 << MOLECULE_BITS) - 1;
 
