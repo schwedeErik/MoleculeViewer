@@ -110,6 +110,10 @@ export default defineConfig({
   plugins: [react(), deepscatterHighp, localMaps],
   server: {
     port: 5173,
+    // Browsers would keep the bundled libraries for a year under a version number made from the
+    // settings and the list of packages, not from the files. When these change and the number does
+    // not, the old and new files do not fit together and the page stays black. So always ask.
+    headers: { 'Cache-Control': 'no-cache' },
     proxy: isStatic
       ? undefined
       : {
@@ -122,7 +126,9 @@ export default defineConfig({
         }
   },
   optimizeDeps: {
-    include: ['deepscatter'],
+    // The last two are used only in a worker. The dev server would find them at their first use,
+    // bundle everything again and reload the page.
+    include: ['deepscatter', 'networkanalysis-ts', 'java-random'],
     esbuildOptions: { plugins: [deepscatterHighpEsbuild] }
   },
   build: {
