@@ -11,7 +11,8 @@ export const LOD_STEP_COUNT = 100;
 export const MIN_MAX_POINTS = 10;
 export const MAX_MAX_POINTS = 2_000_000;
 
-function lodLevelFromBudget(budget: number): number {
+/** Slider step closest to a number of points. */
+export function lodLevelFromBudget(budget: number): number {
   const b = Math.min(MAX_MAX_POINTS, Math.max(MIN_MAX_POINTS, budget));
   const t =
     (Math.log(b) - Math.log(MIN_MAX_POINTS)) /
