@@ -13,12 +13,12 @@ import { DISTANCE_WASM } from './distance.wasm';
 /** Neighbours per molecule. */
 export const K = 15;
 /** Up to this many molecules all pairs are compared. */
-const EXACT = 4000;
+export const EXACT = 4000;
 /** Each molecule is compared with those in this many cells; there are twice the square root of the molecules. */
 const PROBES = 10;
-const cellCount = (n: number) => Math.round(2 * Math.sqrt(n));
+export const cellCount = (n: number) => Math.round(2 * Math.sqrt(n));
 /** Rounds of looking among the neighbours' neighbours. With these settings about 95 % of the true neighbours are found. */
-const REFINE = 2;
+export const REFINE = 2;
 /** Rows start at addresses that are a multiple of this, as many bytes as are compared at once. */
 const BLOCK = 16;
 const PAGE = 65536;

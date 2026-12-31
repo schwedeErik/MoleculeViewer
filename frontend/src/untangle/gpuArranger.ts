@@ -10,6 +10,7 @@
  * four cells at a time are merged into coarser ones, and each dot looks at small cells nearby and
  * at larger ones the farther away they are.
  */
+import { EVERYWHERE, openGpu, programs, texture } from './gpu';
 import { MIDDLE, edges, midNear, startScale, type Layout, type Pulls } from './layout';
 import type { Neighbours } from './neighbours';
 
@@ -25,18 +26,12 @@ const LEAST_HELD = 0.1;
  */
 const CELL = 1;
 const MAX_GRID = 1024;
-/** Names of programs that imitate a graphics card on the processor, slower than layout.ts. */
-const IMITATED = /swiftshader|llvmpipe|softpipe|software|basic render/i;
 
 const HEAD = `#version 300 es
 precision highp float;
 precision highp int;
 precision highp sampler2D;
 `;
-/** Covers the whole target. */
-const EVERYWHERE = `${HEAD}
-void main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0, 0.0, 1.0); }`;
-
 /** Counts every dot into its cell: how many there are, and the sum of their places from the cell's centre. */
 const COUNT_VERTEX = `${HEAD}
 uniform sampler2D u_dots;
@@ -204,13 +199,7 @@ export class GpuArranger implements Layout {
     this.scale = startScale(n);
     this.unit = Math.sqrt(variance) / this.scale || 1;
 
-    const gl = new OffscreenCanvas(1, 1).getContext('webgl2', { antialias: false, depth: false, failIfMajorPerformanceCaveat: true });
-    if (!gl?.getExtension('EXT_color_buffer_float') || !gl.getExtension('EXT_float_blend')) throw new Error('no WebGL 2 with floats');
-    // Chrome gives an imitation even when asked not to.
-    const name = gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
-    if (IMITATED.test(name)) throw new Error(`no graphics card, only ${name}`);
-    this.gl = gl;
-    gl.disable(gl.DITHER);
+    const gl = (this.gl = openGpu());
     const w = (this.width = Math.ceil(Math.sqrt(n)));
     const h = (this.height = Math.ceil(n / w));
 
@@ -253,9 +242,9 @@ export class GpuArranger implements Layout {
     }
     this.read = start;
     this.measureReach();
-    this.home = this.texture(gl.RGBA32F, w, h, gl.RGBA, home);
-    this.links = this.texture(gl.RG32F, this.linkWidth, links.length / 2 / this.linkWidth, gl.RG, links);
-    this.dots = [this.texture(gl.RGBA32F, w, h, gl.RGBA, start), this.texture(gl.RGBA32F, w, h, gl.RGBA, null)];
+    this.home = texture(gl, gl.RGBA32F, w, h, { format: gl.RGBA, type: gl.FLOAT, data: home });
+    this.links = texture(gl, gl.RG32F, this.linkWidth, links.length / 2 / this.linkWidth, { format: gl.RG, type: gl.FLOAT, data: links });
+    this.dots = [texture(gl, gl.RGBA32F, w, h, { format: gl.RGBA, type: gl.FLOAT, data: start }), texture(gl, gl.RGBA32F, w, h)];
 
     this.grid = Math.min(MAX_GRID, 2 ** Math.max(2, Math.ceil(Math.log2((2 * this.reach) / CELL))));
     this.top = Math.log2(this.grid) - 2;
@@ -267,9 +256,11 @@ export class GpuArranger implements Layout {
 
     this.target = gl.createFramebuffer()!;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.target);
-    this.count = this.program(COUNT_VERTEX, COUNT_FRAGMENT);
-    this.merge = this.program(EVERYWHERE, MERGE);
-    this.move = this.program(EVERYWHERE, MOVE);
+    [this.count, this.merge, this.move] = programs(gl, [
+      [COUNT_VERTEX, COUNT_FRAGMENT],
+      [EVERYWHERE, MERGE],
+      [EVERYWHERE, MOVE]
+    ]);
     gl.blendFunc(gl.ONE, gl.ONE);
   }
 
@@ -387,34 +378,5 @@ export class GpuArranger implements Layout {
     const { gl } = this;
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, level);
     gl.viewport(0, 0, width, height);
-  }
-
-  private texture(internal: number, width: number, height: number, format: number, data: Float32Array | null): WebGLTexture {
-    const { gl } = this;
-    const texture = gl.createTexture()!;
-    gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, internal, width, height);
-    if (data) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, format, gl.FLOAT, data);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    return texture;
-  }
-
-  private program(vertex: string, fragment: string): WebGLProgram {
-    const { gl } = this;
-    const program = gl.createProgram()!;
-    for (const [type, source] of [
-      [gl.VERTEX_SHADER, vertex],
-      [gl.FRAGMENT_SHADER, fragment]
-    ] as const) {
-      const shader = gl.createShader(type)!;
-      gl.shaderSource(shader, source);
-      gl.compileShader(shader);
-      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader) ?? 'shader');
-      gl.attachShader(program, shader);
-    }
-    gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? 'program');
-    return program;
   }
 }

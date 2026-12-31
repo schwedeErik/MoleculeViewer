@@ -1,8 +1,9 @@
 /** Finds the groups, and rearranges on request, off the main thread so the map stays responsive. */
 import { findGroups, type Groups } from './groups';
 import { GpuArranger } from './gpuArranger';
+import { GpuSearch } from './gpuNeighbours';
 import { Arranger, BALANCED, moved, neighboursShown, overallShown, pullsFor, type Goals, type Layout } from './layout';
-import { alone, nearest, type Answer, type Neighbours, type Team } from './neighbours';
+import { EXACT, alone, nearest, type Answer, type Neighbours, type Team } from './neighbours';
 import type { HelperReply, HelperRequest } from './neighbours.worker';
 
 /** Time per round at least, so that every round can be seen. */
@@ -95,7 +96,23 @@ const team: Team = (step) => {
 /** False once the browser has refused to start helpers, as some do inside a worker. */
 let canHelp = true;
 
+let search: GpuSearch | null = null;
+/** False once the search on the graphics card has failed. */
+let canSearch = true;
+
 async function findNeighbours(vec: Int8Array, n: number, dims: number): Promise<Neighbours> {
+  // For fewer, getting the graphics card ready takes longer than the search.
+  if (canSearch && n > EXACT) {
+    try {
+      search ??= new GpuSearch();
+      return await search.nearest(vec, n, dims);
+    } catch (e) {
+      console.warn('Searching without the graphics card', e);
+      canSearch = false;
+      search?.destroy();
+      search = null;
+    }
+  }
   if (canHelp && n >= WORTH_HELP) {
     try {
       return await nearest(vec, n, dims, team);
