@@ -1,18 +1,24 @@
 /**
- * The search of neighbours.ts on the graphics card: it also sorts the molecules into cells and looks
- * among the neighbours' neighbours, but for many molecules at once.
+ * The most similar molecules on the graphics card, for many molecules at once.
+ *
+ * They are sorted into cells around a few of them, and each is compared with those in the cells
+ * closest to it (an inverted file index, as in FAISS). What that misses is mostly found among the
+ * neighbours of its neighbours, as in neighbours.ts. Fewer cells and more rounds of that take as long
+ * for the same result.
  *
  * A pixel stands for a molecule. It goes through its candidates and keeps the nearest ones. What
  * takes the time is reading the vectors, so 16 numbers are packed into a texel, and the ones read
  * together lie together.
  */
 import { EVERYWHERE, fence, finished, openGpu, programs, texture } from './gpu';
-import { K, REFINE, cellCount, type Neighbours } from './neighbours';
+import { K, isFingerprints, type Neighbours } from './neighbours';
 
 /** Each molecule is compared with those in this many cells, at most 15. */
 const PROBES = 14;
-/** Smaller cells than on the processor, as finding the closest ones takes little time here. */
-const CELLS = 2;
+/** There are this many times the square root of the molecules. */
+const CELLS = 4;
+/** Rounds of looking among the neighbours' neighbours. With these settings about 95 % of the true neighbours are found. */
+const REFINE = 2;
 /** Molecules per draw in a view of 50,000 or fewer. Short draws leave time for the map, which shares the graphics card. */
 const PER_DRAW = 2048;
 /** Draws handed over at a time: one to work on and one to go on with. */
@@ -258,7 +264,7 @@ export class GpuSearch {
     const [scanAll, scan, refine] = this.programs(bits, texels, blockWidth, blockHeight);
 
     // The first molecules are the centres of the cells.
-    const cells = Math.round(CELLS * cellCount(n));
+    const cells = Math.round(CELLS * Math.sqrt(n));
     /** Two sets of outputs per molecule: four textures with distances, four with the molecules. */
     const height = Math.ceil(n / WIDTH);
     const sets = [0, 1].map(() => this.attachments.map(() => this.texture(gl.RGBA32F, WIDTH, height)));
@@ -431,9 +437,9 @@ export class GpuSearch {
   }
 }
 
-/** The vectors as whole texels of 16 bytes. Fingerprints hold only 0 and 1 and get a bit per key. */
+/** The vectors as whole texels of 16 bytes. Fingerprints get a bit per key. */
 function pack(vec: Int8Array, n: number, dims: number): { rows: Uint32Array; bits: boolean; texels: number } {
-  const bits = vec.every((v) => v === 0 || v === 1);
+  const bits = isFingerprints(vec);
   const texels = bits ? Math.ceil(dims / 128) : 4 * Math.ceil(dims / 64);
   const bytes = new Uint8Array(16 * n * texels);
   for (let i = 0; i < n; i++) {

@@ -1,14 +1,19 @@
 /**
- * Writes src/untangle/distance.wasm.ts: two small WebAssembly functions that compare one molecule
- * with many, 16 bytes at a time (SIMD), which is about ten times as fast as plain JavaScript.
+ * Writes src/untangle/distance.wasm.ts: small WebAssembly functions that compare one molecule with
+ * many, 16 bytes at a time (SIMD), which is about ten times as fast as plain JavaScript.
  * The instructions are listed below by their official names, so no compiler is needed.
  *
  *   node scripts/build-distance-wasm.mjs
  *
- * Both take (query, rows, count, width, out): byte addresses in the module's memory, ``width``
- * bytes per row (a multiple of 16), and write one int32 per row.
+ * They write one int32 per molecule:
  *   int8  squared Euclidean distance between signed bytes
  *   bits  number of bits that differ
+ * and take (query, rows, count, width, out): byte addresses in the module's memory, ``width`` bytes
+ * per row (a multiple of 16).
+ *
+ * int8Listed and bitsListed take (query, ids, count, width, out, far): the rows are those whose
+ * numbers are at ``ids``. A comparison ends as soon as the distance has reached ``far``, which is
+ * checked every 64 bytes for int8 (``width`` is a multiple of that) and every 16 for bits.
  */
 import { writeFileSync } from 'node:fs';
 
@@ -46,13 +51,18 @@ const op = {
   'local.get': (i) => [0x20, ...leb(i)],
   'local.set': (i) => [0x21, ...leb(i)],
   'local.tee': (i) => [0x22, ...leb(i)],
+  'i32.load': [0x28, 2, 0],
   'i32.store': [0x36, 2, 0],
   'i32.const': (v) => [0x41, ...signed(v)],
   'i32.eqz': [0x45],
   'i32.lt_u': [0x49],
+  'i32.ge_u': [0x4f],
   'i32.add': [0x6a],
   'i32.sub': [0x6b],
+  'i32.mul': [0x6c],
   'v128.load': simd(0, 4, 0),
+  /** From this many bytes after the address. */
+  'v128.load+': (offset) => simd(0, 4, ...leb(offset)),
   'v128.zero': simd(12, ...new Array(16).fill(0)),
   'i32x4.extract_lane': (lane) => simd(27, lane),
   'v128.xor': simd(81),
@@ -73,55 +83,113 @@ const code = (...lines) =>
     return typeof found === 'function' ? found(Number(arg)) : found;
   });
 
-// Parameters, then locals.
-const [query, rows, count, width, out, p, sum, a, b, d] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+// Parameters of both kinds of function, then locals.
+const [query, rows, count, width, out] = [0, 1, 2, 3, 4];
+const ids = rows;
 const get = (i) => `local.get ${i}`;
+const set = (i) => `local.set ${i}`;
+const tee = (i) => `local.tee ${i}`;
 
-/** Loops over the rows and over 16 bytes at a time; ``step`` leaves four int32 to add on the stack. */
-const compare = (...step) => [
-  ...vector([[1, I32], [4, V128]]), // p; sum, a, b, d
-  ...code(
-    'block',
-    get(count), 'i32.eqz', 'br_if 0',
-    'loop',
-    'v128.zero', `local.set ${sum}`,
-    'i32.const 0', `local.set ${p}`,
-    'loop',
-    get(query), get(p), 'i32.add', 'v128.load', `local.set ${a}`,
-    get(rows), get(p), 'i32.add', 'v128.load', `local.set ${b}`,
-    ...step,
-    get(sum), 'i32x4.add', `local.set ${sum}`,
-    get(p), 'i32.const 16', 'i32.add', `local.tee ${p}`, get(width), 'i32.lt_u', 'br_if 0',
-    'end',
-    get(out),
-    get(sum), 'i32x4.extract_lane 0', get(sum), 'i32x4.extract_lane 1', 'i32.add',
-    get(sum), 'i32x4.extract_lane 2', 'i32.add', get(sum), 'i32x4.extract_lane 3', 'i32.add',
-    'i32.store',
-    get(out), 'i32.const 4', 'i32.add', `local.set ${out}`,
-    get(rows), get(width), 'i32.add', `local.set ${rows}`,
-    get(count), 'i32.const 1', 'i32.sub', `local.tee ${count}`, 'br_if 0',
-    'end',
-    'end',
-    'end'
-  )
-];
-/** Squares of the differences of eight pairs of bytes, added up in twos. */
-const squares = (half) => [
-  get(a), `i16x8.extend_${half}_i8x16_s`, get(b), `i16x8.extend_${half}_i8x16_s`, 'i16x8.sub',
-  `local.tee ${d}`, get(d), 'i32x4.dot_i16x8_s'
-];
-const int8 = compare(...squares('low'), ...squares('high'), 'i32x4.add');
-const bits = compare(
-  get(a), get(b), 'v128.xor', 'i8x16.popcnt', 'i16x8.extadd_pairwise_i8x16_u', 'i32x4.extadd_pairwise_i16x8_u'
-);
+/** What is done with 16 bytes of each molecule: leaves four int32 to add on the stack. */
+const kinds = {
+  int8: (a, b, d) => {
+    // Squares of the differences of eight pairs of bytes, added up in twos.
+    const squares = (half) => [
+      get(a), `i16x8.extend_${half}_i8x16_s`, get(b), `i16x8.extend_${half}_i8x16_s`, 'i16x8.sub',
+      tee(d), get(d), 'i32x4.dot_i16x8_s'
+    ];
+    return [...squares('low'), ...squares('high'), 'i32x4.add'];
+  },
+  bits: (a, b) => [
+    get(a), get(b), 'v128.xor', 'i8x16.popcnt', 'i16x8.extadd_pairwise_i8x16_u', 'i32x4.extadd_pairwise_i16x8_u'
+  ]
+};
+const total = (sum) => [0, 1, 2, 3].flatMap((l) => [get(sum), `i32x4.extract_lane ${l}`, ...(l ? ['i32.add'] : [])]);
+const add = (to, bytes) => [get(to), `i32.const ${bytes}`, 'i32.add'];
 
+/** Loops over the rows and over 16 bytes at a time. */
+const inARow = (kind) => {
+  const [p, sum, a, b, d] = [5, 6, 7, 8, 9];
+  return [
+    ...vector([[1, I32], [4, V128]]),
+    ...code(
+      'block',
+      get(count), 'i32.eqz', 'br_if 0',
+      'loop',
+      'v128.zero', set(sum),
+      'i32.const 0', set(p),
+      'loop',
+      get(query), get(p), 'i32.add', 'v128.load', set(a),
+      get(rows), get(p), 'i32.add', 'v128.load', set(b),
+      ...kind(a, b, d),
+      get(sum), 'i32x4.add', set(sum),
+      ...add(p, 16), tee(p), get(width), 'i32.lt_u', 'br_if 0',
+      'end',
+      get(out), ...total(sum), 'i32.store',
+      ...add(out, 4), set(out),
+      get(rows), get(width), 'i32.add', set(rows),
+      get(count), 'i32.const 1', 'i32.sub', tee(count), 'br_if 0',
+      'end',
+      'end',
+      'end'
+    )
+  ];
+};
+
+/** Loops over the ids and over ``block`` bytes at a time, after each of which it may give up. */
+const listed = (kind, block) => {
+  const [far, q, row, p, so, sum, a, b, d] = [5, 6, 7, 8, 9, 10, 11, 12, 13];
+  const offsets = Array.from({ length: block / 16 }, (_, i) => 16 * i);
+  return [
+    ...vector([[4, I32], [4, V128]]),
+    ...code(
+      'block',
+      get(count), 'i32.eqz', 'br_if 0',
+      'loop',
+      get(ids), 'i32.load', get(width), 'i32.mul', set(row),
+      get(query), set(q),
+      'v128.zero', set(sum),
+      'i32.const 0', set(p),
+      'block',
+      'loop',
+      ...offsets.flatMap((offset) => [
+        get(q), `v128.load+ ${offset}`, set(a),
+        get(row), `v128.load+ ${offset}`, set(b),
+        ...kind(a, b, d),
+        get(sum), 'i32x4.add', set(sum)
+      ]),
+      ...total(sum), tee(so), get(far), 'i32.ge_u', 'br_if 1',
+      ...add(q, block), set(q),
+      ...add(row, block), set(row),
+      ...add(p, block), tee(p), get(width), 'i32.lt_u', 'br_if 0',
+      'end',
+      'end',
+      get(out), get(so), 'i32.store',
+      ...add(out, 4), set(out),
+      ...add(ids, 4), set(ids),
+      get(count), 'i32.const 1', 'i32.sub', tee(count), 'br_if 0',
+      'end',
+      'end',
+      'end'
+    )
+  ];
+};
+
+const functions = [
+  ['int8', 0, inARow(kinds.int8)],
+  ['bits', 0, inARow(kinds.bits)],
+  ['int8Listed', 1, listed(kinds.int8, 64)],
+  ['bitsListed', 1, listed(kinds.bits, 16)]
+];
+/** A function type: this many int32 parameters and no result. */
+const type = (parameters) => [0x60, ...vector(new Array(parameters).fill([I32])), 0];
 const module = [
   0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-  ...section(1, vector([[0x60, ...vector([[I32], [I32], [I32], [I32], [I32]]), 0]])),
+  ...section(1, vector([type(5), type(6)])),
   ...section(2, vector([[...text('env'), ...text('memory'), 0x02, 0x00, 0x01]])),
-  ...section(3, vector([[0], [0]])),
-  ...section(7, vector([[...text('int8'), 0x00, 0], [...text('bits'), 0x00, 1]])),
-  ...section(10, vector([int8, bits].map((body) => [...leb(body.length), ...body])))
+  ...section(3, vector(functions.map(([, of]) => [of]))),
+  ...section(7, vector(functions.map(([name], i) => [...text(name), 0x00, i]))),
+  ...section(10, vector(functions.map(([, , body]) => [...leb(body.length), ...body])))
 ];
 const bytes = Uint8Array.from(module);
 if (!WebAssembly.validate(bytes)) await WebAssembly.compile(bytes); // throws and says what is wrong
