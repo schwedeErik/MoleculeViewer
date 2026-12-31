@@ -108,13 +108,35 @@ export class Member {
     return this.refine(step.found);
   }
 
+  /** Squared distance between any two molecules of ``vec``. */
+  static between(vec: Int8Array, n: number, dims: number): (i: number, j: number) => number {
+    const member = new Member();
+    member.load(vec, n, dims);
+    return (i, j) => member.distance(i, j);
+  }
+
   private start(vec: Int8Array, n: number, dims: number): Answer {
-    this.n = n;
+    this.load(vec, n, dims);
     this.k = Math.min(K, n - 1);
     this.from = Math.floor((n * this.part) / this.parts);
     this.to = Math.floor((n * (this.part + 1)) / this.parts);
     this.order = Int32Array.from({ length: n }, (_, i) => i);
     this.place = this.order.slice();
+    if (n <= EXACT) return this.lists((p) => this.scan(p, 0, n));
+    // The first molecules are the centres of the cells: in a random order any are as good as others.
+    const closest = new Int32Array((this.to - this.from) * PROBES);
+    this.collect(PROBES);
+    for (let i = this.from; i < this.to; i++) {
+      this.size = 0;
+      this.scan(i, 0, cellCount(n), -1);
+      closest.set(this.ids, (i - this.from) * PROBES);
+    }
+    return closest;
+  }
+
+  /** Puts the vectors into the memory of the fast code. */
+  private load(vec: Int8Array, n: number, dims: number) {
+    this.n = n;
     // Fingerprints hold only 0 and 1 and are packed, eight keys to a byte.
     const bits = vec.every((v) => v === 0 || v === 1);
     const used = bits ? Math.ceil(dims / 8) : dims;
@@ -131,16 +153,6 @@ export class Member {
       if (!bits) rows.set(vec.subarray(i * dims, (i + 1) * dims), row);
       else for (let d = 0; d < dims; d++) rows[row + (d >> 3)] |= vec[i * dims + d] << (d & 7);
     }
-    if (n <= EXACT) return this.lists((p) => this.scan(p, 0, n));
-    // The first molecules are the centres of the cells: in a random order any are as good as others.
-    const closest = new Int32Array((this.to - this.from) * PROBES);
-    this.collect(PROBES);
-    for (let i = this.from; i < this.to; i++) {
-      this.size = 0;
-      this.scan(i, 0, cellCount(n), -1);
-      closest.set(this.ids, (i - this.from) * PROBES);
-    }
-    return closest;
   }
 
   private searchCells(closest: Int32Array): Neighbours {

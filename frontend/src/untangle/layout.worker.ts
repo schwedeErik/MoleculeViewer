@@ -1,15 +1,17 @@
 /** Finds the groups, and rearranges on request, off the main thread so the map stays responsive. */
 import { findGroups, type Groups } from './groups';
-import { Arranger, moved, neighboursShown, overallShown, pullsFor, type Goals } from './layout';
+import { GpuArranger } from './gpuArranger';
+import { Arranger, BALANCED, moved, neighboursShown, overallShown, pullsFor, type Goals, type Layout } from './layout';
 import { alone, nearest, type Answer, type Neighbours, type Team } from './neighbours';
 import type { HelperReply, HelperRequest } from './neighbours.worker';
 
-/** Time per round, so that every round can be seen. */
+/** Time per round at least, so that every round can be seen. */
 const ROUND_MS = 30;
 /** Rounds after a start or a change of the goals until it stops by itself; more hardly change anything. */
 const MAX_ROUNDS = 400;
-/** Measure the layout every this many rounds. */
+/** Measure the layout every this many rounds, or less often if that would take more than this share of the time. */
 const COUNT_EVERY = 10;
+const COUNT_SHARE = 0.2;
 /** Helpers that search for neighbours together; some processors are left for the map. */
 const HELPERS = Math.min(6, Math.max(1, (navigator.hardwareConcurrency || 4) - 2));
 /** Fewer molecules than this are not worth their while. */
@@ -56,16 +58,21 @@ export type ProgressReply = { id: number; type: 'progress' };
 export type WorkerReply = GroupsReply | ProgressReply | MoveReply | { id: number; type: 'error'; error: string };
 
 let last: {
-  start: (goals: Goals) => Arranger;
+  start: (goals: Goals) => Layout;
   shown: (xy: Float32Array) => Shown;
   onMap: Shown;
   /** Null until the first ``move``. */
-  arranger: Arranger | null;
+  arranger: Layout | null;
+  goals: Goals;
 } | null = null;
 let timer = 0;
 /** Round in which the layout stops by itself. */
 let end = 0;
-const send = (reply: WorkerReply) => (self as unknown as Worker).postMessage(reply);
+/** No measuring before this time. */
+let countAfter = 0;
+/** False once the graphics card has failed. */
+let useGpu = true;
+const send = (reply: WorkerReply, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(reply, transfer);
 
 let helpers: Worker[] = [];
 const team: Team = (step) => {
@@ -105,41 +112,56 @@ async function findNeighbours(vec: Int8Array, n: number, dims: number): Promise<
 function report(id: number, xy: Float32Array, done: boolean) {
   const { arranger, onMap, shown } = last!;
   const { rounds } = arranger!;
-  const count = done || rounds % COUNT_EVERY === 0;
-  send({
-    id,
-    type: 'move',
-    xy,
-    rounds,
-    done,
-    shares: count ? { map: onMap, now: shown(xy) } : null
-  });
+  const start = performance.now();
+  const count = done || (rounds % COUNT_EVERY === 0 && start > countAfter);
+  const shares = count ? { map: onMap, now: shown(xy) } : null;
+  if (count) countAfter = performance.now() + (performance.now() - start) / COUNT_SHARE;
+  send({ id, type: 'move', xy, rounds, done, shares }, [xy.buffer]);
 }
 
 function round(id: number) {
   const arranger = last!.arranger!;
   const start = performance.now();
-  arranger.advance();
-  if (arranger.rounds >= end) {
-    report(id, arranger.settled(), true);
-    return;
+  const done = arranger.rounds + 1 >= end;
+  let places: Float32Array;
+  try {
+    arranger.advance();
+    places = done ? arranger.settled() : arranger.places();
+  } catch (e) {
+    if (!useGpu) throw e;
+    console.warn('Rearranging without the graphics card', e);
+    useGpu = false;
+    begin();
+    return round(id);
   }
-  report(id, arranger.places(), false);
+  report(id, places, done);
+  if (done) return;
   // Always a pause, however short, so that a stop request can get through.
   const pause = Math.max(0, ROUND_MS - (performance.now() - start));
   timer = self.setTimeout(() => void attempt(id, () => round(id)), pause);
+}
+
+/** Start the layout from the map. */
+function begin() {
+  last!.arranger?.destroy();
+  last!.arranger = null;
+  last!.arranger = last!.start(last!.goals);
+  end = MAX_ROUNDS;
 }
 
 async function answer(request: WorkerRequest) {
   const { id } = request;
   if (request.type === 'weigh') {
     if (!last?.arranger) return;
+    last.goals = request.goals;
     last.arranger.weigh(pullsFor(request.goals));
     end = last.arranger.rounds + MAX_ROUNDS;
     return;
   }
   self.clearTimeout(timer);
   if (request.type === 'groups') {
+    last?.arranger?.destroy();
+    last = null;
     const { n, dims, vec, xy, width } = request;
     const neighbours = await findNeighbours(vec, n, dims);
     send({ id, type: 'progress' });
@@ -149,16 +171,32 @@ async function answer(request: WorkerRequest) {
       overall: overall(places),
       moved: moved(xy, places) / width
     });
-    last = { start: (goals) => new Arranger(neighbours, vec, dims, xy, pullsFor(goals)), shown, onMap: shown(xy), arranger: null };
+    const start = (goals: Goals) => {
+      if (useGpu) {
+        try {
+          return new GpuArranger(neighbours, vec, dims, xy, pullsFor(goals));
+        } catch (e) {
+          console.warn('Rearranging without the graphics card', e);
+          useGpu = false;
+        }
+      }
+      return new Arranger(neighbours, vec, dims, xy, pullsFor(goals));
+    };
+    last = { start, shown, onMap: shown(xy), arranger: null, goals: BALANCED };
     send({ id, type: 'groups', groups: findGroups(neighbours, vec, dims), neighbours: neighbours.index, k: neighbours.k });
-  } else if (request.type !== 'cancel') {
+  } else if (request.type === 'cancel') {
+    // Gives the memory of the graphics card back; the next layout starts from the map.
+    last?.arranger?.destroy();
+    if (last) last.arranger = null;
+  } else {
     if (!last) throw new Error('nothing to rearrange yet');
     if (request.type === 'stop') {
       if (last.arranger) report(id, last.arranger.settled(), true);
       return;
     }
-    if (request.from === 'map' || !last.arranger) last.arranger = last.start(request.goals);
-    end = last.arranger.rounds + MAX_ROUNDS;
+    last.goals = request.goals;
+    if (request.from === 'map' || !last.arranger) begin();
+    end = last.arranger!.rounds + MAX_ROUNDS;
     round(id);
   }
 }

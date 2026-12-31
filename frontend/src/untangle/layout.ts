@@ -10,14 +10,14 @@
  * layout starts from the map, and a spring pulls every dot back towards its
  * place there. Pure functions, run in layout.worker.ts.
  */
-import { insert, type Neighbours } from './neighbours';
+import { Member, insert, type Neighbours } from './neighbours';
 
 /**
  * Standard deviation of the start layout for ``n`` molecules. In a wider one the neighbours sort
  * themselves out better but need more rounds. More molecules need more room; growing with the
  * square root of their number would keep them as dense, but takes too long to get anywhere.
  */
-const startScale = (n: number) => 40 * (n / 2000) ** 0.3;
+export const startScale = (n: number) => 40 * (n / 2000) ** 0.3;
 /**
  * How much each goal matters, from 0 to 1: similar molecules side by side, an overall
  * arrangement by similarity, and dots that stay near their place on the map. The goals
@@ -35,7 +35,7 @@ const BALANCED_PULLS: Pulls = { near: 1, middle: 0.25, spring: 0.75 };
 /** The end of the scale is this many times stronger than its middle, and the start this many times weaker. */
 const RANGE = 8;
 /** Mid-near pairs per molecule, and how many random molecules each is chosen from (both as in PaCMAP). */
-const MIDDLE = 5;
+export const MIDDLE = 5;
 const CANDIDATES = 6;
 /** Random dots that push per attraction. More come closer to exact t-SNE and take longer. */
 const PUSHES = 20;
@@ -68,7 +68,7 @@ export function pullsFor({ near, overall, stay }: Goals): Pulls {
 }
 
 /** UMAP's symmetric edge weights: each point's neighbours, scaled to its own local distances. */
-function edges({ index, dist2, k }: Neighbours, n: number) {
+export function edges({ index, dist2, k }: Neighbours, n: number) {
   const target = Math.log2(k);
   const weights = new Float64Array(n * k);
   const gaps = new Float64Array(k);
@@ -80,6 +80,7 @@ function edges({ index, dist2, k }: Neighbours, n: number) {
     for (let t = 0; t < 40; t++) {
       let sum = 0;
       for (let a = 0; a < k; a++) sum += Math.exp(-gaps[a] / sigma);
+      if (Math.abs(sum - target) < 1e-5) break;
       if (sum > target) hi = sigma;
       else lo = sigma;
       sigma = hi === Infinity ? sigma * 2 : (lo + hi) / 2;
@@ -108,13 +109,6 @@ function edges({ index, dist2, k }: Neighbours, n: number) {
   return { from: from.subarray(0, e), to: to.subarray(0, e), chance: chance.subarray(0, e) };
 }
 
-/** Squared distance between two molecules' vectors. */
-function apart(vec: Int8Array, dims: number, i: number, j: number): number {
-  let s = 0;
-  for (let d = 0; d < dims; d++) s += (vec[i * dims + d] - vec[j * dims + d]) ** 2;
-  return s;
-}
-
 /** Random whole numbers below ``n``; for preparations only, too slow for the rounds. */
 function dice(n: number, seed: number) {
   return () => {
@@ -126,8 +120,9 @@ function dice(n: number, seed: number) {
 }
 
 /** For each molecule ``MIDDLE`` partners, each the second most similar of a few random ones. */
-function midNear(vec: Int8Array, n: number, dims: number): Int32Array {
+export function midNear(vec: Int8Array, n: number, dims: number): Int32Array {
   const roll = dice(n, 7);
+  const apart = Member.between(vec, n, dims);
   const pairs = new Int32Array(n * MIDDLE);
   const dist = new Float64Array(2);
   const ids = new Int32Array(2);
@@ -137,7 +132,7 @@ function midNear(vec: Int8Array, n: number, dims: number): Int32Array {
     for (let c = 0; c < CANDIDATES; c++) {
       let j = roll();
       while (j === i) j = roll();
-      const s = apart(vec, dims, i, j);
+      const s = apart(i, j);
       if (size < 2 || s < dist[1]) size = insert(dist, ids, size, s, j);
     }
     pairs[p] = ids[1];
@@ -145,12 +140,23 @@ function midNear(vec: Int8Array, n: number, dims: number): Int32Array {
   return pairs;
 }
 
-/**
- * The layout of one view, computed round by round so that it can be watched and
- * stopped. The same input always gives the same places.
- */
-export class Arranger {
+/** A layout of one view, computed round by round so that it can be watched and stopped. */
+export interface Layout {
   /** Rounds done, without those that let the dots settle. */
+  rounds: number;
+  /** Go on with other pulls. */
+  weigh(pulls: Pulls): void;
+  /** One more round. */
+  advance(): void;
+  /** Current places in map coordinates. */
+  places(): Float32Array;
+  /** Places after the dots have come to rest; the layout itself can go on from before that. */
+  settled(): Float32Array;
+  destroy(): void;
+}
+
+/** The layout on the processor. The same input always gives the same places. */
+export class Arranger implements Layout {
   rounds = 0;
   /** Sets the size of the steps: the rounds done, or fewer after a change of the pulls. */
   private cooled = 0;
@@ -184,19 +190,18 @@ export class Arranger {
     this.middle = midNear(vec, n, dims);
   }
 
-  /** Go on with other pulls. */
   weigh(pulls: Pulls) {
     this.pulls = pulls;
     this.cooled = Math.min(this.cooled, FOLLOW_ROUND);
   }
 
-  /** One more round. */
   advance() {
     this.rounds++;
     this.round(stepSize(this.cooled++));
   }
 
-  /** Places after the dots have come to rest; the layout itself can go on from before that. */
+  destroy() {}
+
   settled(): Float32Array {
     const { pos, seed } = this;
     this.pos = pos.slice();
@@ -330,10 +335,11 @@ export function moved(from: Float32Array, xy: Float32Array): number {
  */
 export function overallShown(vec: Int8Array, n: number, dims: number): (xy: Float32Array) => number {
   const roll = dice(n, 11);
+  const apart = Member.between(vec, n, dims);
   const triples: [number, number, number][] = [];
   while (triples.length < TRIPLES) {
     const [i, j, k] = [roll(), roll(), roll()];
-    const gap = apart(vec, dims, i, k) - apart(vec, dims, i, j);
+    const gap = apart(i, k) - apart(i, j);
     // The more similar one comes second.
     if (i !== j && i !== k && gap !== 0) triples.push(gap > 0 ? [i, j, k] : [i, k, j]);
   }
