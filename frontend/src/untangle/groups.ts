@@ -26,13 +26,11 @@ const RANDOMNESS = 0.01;
 const SIMILAR = 3;
 
 /**
- * With ``most``, the smallest groups join the group they are linked to most until no more
- * than that are left (a group without any links to others stays).
+ * The neighbour graph as an undirected network. Given as finished neighbour lists, since the
+ * library's own way from single links takes several times the memory, too much for a large map.
  */
-export function findGroups({ index, k }: Neighbours, vec: Int8Array, dims: number, most = Infinity): Groups {
+function toNetwork({ index, k }: Neighbours): Network {
   const n = index.length / k;
-  // Two molecules that list each other still share a single link. Sorted, not in a Set: that holds
-  // 16.7 million entries at most, too few for a large map.
   const links = new Float64Array(n * k);
   for (let i = 0; i < n; i++) {
     for (let a = 0; a < k; a++) {
@@ -40,14 +38,42 @@ export function findGroups({ index, k }: Neighbours, vec: Int8Array, dims: numbe
       links[i * k + a] = Math.min(i, j) * n + Math.max(i, j);
     }
   }
-  const ends = Array.from(links.sort().filter((link, a) => a === 0 || link !== links[a - 1]));
-  const network = new Network({
+  links.sort();
+  // Two molecules that list each other still share a single link.
+  const each = (use: (i: number, j: number) => void) =>
+    links.forEach((link, a) => {
+      if (a === 0 || link !== links[a - 1]) use(Math.floor(link / n), link % n);
+    });
+  const first = new Int32Array(n + 1);
+  each((i, j) => {
+    first[i + 1]++;
+    first[j + 1]++;
+  });
+  for (let i = 0; i < n; i++) first[i + 1] += first[i];
+  const next = first.slice();
+  const neighbors = new Int32Array(first[n]);
+  // In this order every list ends up sorted, as the library needs it.
+  each((i, j) => {
+    neighbors[next[i]++] = j;
+    neighbors[next[j]++] = i;
+  });
+  return new Network({
     nNodes: n,
     setNodeWeightsToTotalEdgeWeights: true,
-    edges: [ends.map((link) => Math.floor(link / n)), ends.map((link) => link % n)],
-    sortedEdges: false,
+    // The library only reads and copies them, which typed arrays do as well.
+    firstNeighborIndices: first as unknown as number[],
+    neighbors: neighbors as unknown as number[],
     checkIntegrity: false
   });
+}
+
+/**
+ * With ``most``, the smallest groups join the group they are linked to most until no more
+ * than that are left (a group without any links to others stays).
+ */
+export function findGroups(neighbours: Neighbours, vec: Int8Array, dims: number, most = Infinity): Groups {
+  const n = neighbours.index.length / neighbours.k;
+  const network = toNetwork(neighbours);
   const leiden = new LeidenAlgorithm();
   // This resolution makes the quality it optimises the standard modularity. The
   // fixed seed gives a view the same groups every time.
