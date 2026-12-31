@@ -54,11 +54,12 @@ export function App() {
 
 const compactCount = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
 
-function ordersLabel(orders: DatasetInfo['deepscatter_orders']): string {
+/** What to know about the load order of a map; nothing for a random one, which is the usual. */
+function ordersLabel(orders: DatasetInfo['deepscatter_orders']): string | null {
   const o = orders ?? [];
   if (o.includes('ranked') && o.includes('shuffled')) return 'Ranked and shuffled load order';
   if (o.includes('ranked')) return 'Ranked load order';
-  if (o.includes('shuffled')) return 'Random load order, no ranking';
+  if (o.includes('shuffled')) return null;
   return 'Map tiles not built yet';
 }
 
@@ -231,6 +232,7 @@ function AppScreens({ onOpenExplainer }: { onOpenExplainer: () => void }) {
             </div>
           ) : (
             datasets.map((d) => {
+              const orders = ordersLabel(d.deepscatter_orders);
               const firstOrder = d.deepscatter_orders?.includes('ranked')
                 ? 'ranked'
                 : d.deepscatter_orders?.[0];
@@ -254,9 +256,11 @@ function AppScreens({ onOpenExplainer }: { onOpenExplainer: () => void }) {
                     <span className="dataset-sub" style={{ display: 'block' }}>
                       {embeddingMethodLabel(d.embedding_method)}
                     </span>
-                    <span className="dataset-sub" style={{ display: 'block' }}>
-                      {ordersLabel(d.deepscatter_orders)}
-                    </span>
+                    {orders && (
+                      <span className="dataset-sub" style={{ display: 'block' }}>
+                        {orders}
+                      </span>
+                    )}
                   </span>
                   <span className="dataset-count" title={`${d.molecule_count.toLocaleString()} molecules`}>
                     <strong>{compactCount.format(d.molecule_count)}</strong>

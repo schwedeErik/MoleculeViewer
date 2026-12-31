@@ -20,7 +20,7 @@ The static demo at **[chemmaps.de](https://chemmaps.de)** runs entirely in the b
 
 - **Datasets:** PubChem (9 M molecules), ChEMBL (2.3 M) and ZINC 250k, all from MoLFormer embeddings.
 - **Similar groups:** colour the molecules in view by similarity, group again within a group, and move similar ones together. See [Similar groups](#similar-groups-prototype).
-- **Ranked vs. shuffled:** ChEMBL and ZINC 250k come in two row orders. **Ranked** is the importance order. **Shuffled** is the random baseline from the thesis. Switching between them shows the effect of the ranking.
+- **Random order:** the molecules load in one random order, so every view shows a random sample. The importance order of the thesis did not show more than that, so it is left out here; maps built locally can still have it.
 - **Controls:** pan and zoom, the LOD slider (point budget), point size, and hover/click for structure details. Structures are drawn client-side from SMILES.
 - **Not included:** the demo has no backend, so you can't upload datasets and the legacy deck.gl/MVT viewer isn't available. For those, run the full stack locally (below).
 
@@ -219,14 +219,14 @@ npm run build:pages     # production build into frontend/dist
 
 **Deployment.** Pushing to the [`static-gh-pages`](https://github.com/schwedeErik/MoleculeViewer/tree/static-gh-pages) branch publishes the page to GitHub Pages under `chemmaps.de` ([workflow](.github/workflows/github-pages.yml)). To ship changes, merge `develop` into it.
 
-The maps are not part of the page, as GitHub Pages allows 1 GB and they have 3.8 GB. They are on Cloudflare Pages, whose free plan has no limit for the total but one of 20,000 files per project, so there are four projects:
+The maps are not part of the page, as GitHub Pages allows 1 GB and they have 3.2 GB. They are on Cloudflare Pages, whose free plan has no limit for the total but one of 20,000 files per project, so there are four projects:
 
 | Project | Content | Files | Size |
 |---|---|---|---|
-| `chemmaps-maps` | everything except the three below | 8,363 | 433 MB |
+| `chemmaps-maps` | everything except the three below | 7,217 | 356 MB |
 | `chemmaps-pubchem-vectors` | vectors of PubChem 9M (MoLFormer) | 19,942 | 1,514 MB |
 | `chemmaps-pubchem-lists` | its lists of similar molecules | 17,581 | 715 MB |
-| `chemmaps-chembl-details` | vectors and lists of ChEMBL (MoLFormer, clear groups) | 19,400 | 1,134 MB |
+| `chemmaps-chembl-details` | vectors and lists of ChEMBL (MoLFormer, clear groups) | 9,692 | 569 MB |
 
 The build finds them through `VITE_DATA_URL` and lists the maps of `frontend/src/hostedDatasets.json`. To upload new files:
 
