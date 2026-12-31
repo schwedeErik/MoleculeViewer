@@ -18,6 +18,8 @@ const COUNT_SHARE = 0.2;
 const HELPERS = Math.min(6, Math.max(1, (navigator.hardwareConcurrency || 4) - 2));
 /** Fewer molecules than this are not worth their while. */
 const WORTH_HELP = 1000;
+/** With more molecules than this the helpers end after a search, as each of them holds all vectors. */
+const KEEP_HELP = 20_000;
 
 /** All that is known of the molecules in a view. */
 type View = { n: number; dims: number; vec: Int8Array; xy: Float32Array; /** Of the view, in map units. */ width: number };
@@ -115,6 +117,10 @@ const team: Team = (step) => {
 
 /** False once the browser has refused to start helpers, as some do inside a worker. */
 let canHelp = true;
+function dismiss() {
+  for (const helper of helpers) helper.terminate();
+  helpers = [];
+}
 
 let search: GpuSearch | null = null;
 /** False once the search on the graphics card has failed. */
@@ -136,12 +142,13 @@ async function findNeighbours(vec: Int8Array, n: number, dims: number, pairs: In
   }
   if (canHelp && n >= WORTH_HELP) {
     try {
-      return await nearest(vec, n, dims, team, pairs);
+      const found = await nearest(vec, n, dims, team, pairs);
+      if (n > KEEP_HELP) dismiss();
+      return found;
     } catch (e) {
       console.warn('Searching without helpers', e);
       canHelp = false;
-      for (const helper of helpers) helper.terminate();
-      helpers = [];
+      dismiss();
     }
   }
   return nearest(vec, n, dims, alone(), pairs);

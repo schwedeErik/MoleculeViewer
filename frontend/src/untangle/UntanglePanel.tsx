@@ -133,7 +133,7 @@ export function UntanglePanel({
       )}
       {(phase === 'off' || (on && move === 'off')) && (
         <>
-          <label className="untangle-limit" title="More dots give a fuller picture and take longer: 100,000 can take half a minute">
+          <label className="untangle-limit" title="More dots give a fuller picture and take longer: 250,000 can take a minute">
             At most
             <select className="select" value={limit} onChange={(e) => onLimit(Number(e.target.value))}>
               {LIMITS.map((n) => (

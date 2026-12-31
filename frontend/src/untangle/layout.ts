@@ -295,26 +295,57 @@ export class Arranger implements Layout {
   }
 }
 
+/** Dots per cell of the grid in which the nearest dots are looked up, on average. */
+const PER_CELL = 3;
+
 /** Share of a molecule's nearest neighbours that are also its nearest dots in ``xy``, on average over up to ``JUDGED`` molecules. */
 export function neighboursShown({ index, k }: Neighbours, xy: Float32Array): number {
   const n = xy.length / 2;
+  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < n; i++) {
+    x0 = Math.min(x0, xy[2 * i]);
+    x1 = Math.max(x1, xy[2 * i]);
+    y0 = Math.min(y0, xy[2 * i + 1]);
+    y1 = Math.max(y1, xy[2 * i + 1]);
+  }
+  // The dots sorted into the cells of a grid, so that only those around a dot are looked at.
+  const side = Math.ceil(Math.sqrt(n / PER_CELL));
+  const wide = Math.max(x1 - x0, y1 - y0) / side || 1;
+  const column = (i: number) => Math.min(side - 1, Math.floor((xy[2 * i] - x0) / wide));
+  const row = (i: number) => Math.min(side - 1, Math.floor((xy[2 * i + 1] - y0) / wide));
+  const first = new Int32Array(side * side + 1);
+  for (let i = 0; i < n; i++) first[row(i) * side + column(i) + 1]++;
+  for (let c = 0; c < side * side; c++) first[c + 1] += first[c];
+  const next = first.slice();
+  const dots = new Int32Array(n);
+  for (let i = 0; i < n; i++) dots[next[row(i) * side + column(i)]++] = i;
+
   const judged = Math.min(n, JUDGED);
   const dist = new Float64Array(k);
   const ids = new Int32Array(k);
   let hits = 0;
   for (let a = 0; a < judged; a++) {
     const i = Math.floor((a * n) / judged);
-    const x = xy[2 * i];
-    const y = xy[2 * i + 1];
+    const [x, y, cx, cy] = [xy[2 * i], xy[2 * i + 1], column(i), row(i)];
     let size = 0;
     let far = Infinity;
-    for (let j = 0; j < n; j++) {
-      const dx = x - xy[2 * j];
-      const dy = y - xy[2 * j + 1];
-      const d = dx * dx + dy * dy;
-      if (d >= far || j === i) continue;
-      size = insert(dist, ids, size, d, j);
-      if (size === k) far = dist[k - 1];
+    // One ring of cells after another. All dots beyond ring ``r`` are at least ``r`` cells away.
+    for (let r = 0; r < side && (size < k || ((r - 1) * wide) ** 2 < far); r++) {
+      for (let v = Math.max(0, cy - r); v <= Math.min(side - 1, cy + r); v++) {
+        const step = Math.abs(v - cy) === r ? 1 : 2 * r;
+        for (let u = cx - r; u <= cx + r; u += step) {
+          if (u < 0 || u >= side) continue;
+          for (let e = first[v * side + u]; e < first[v * side + u + 1]; e++) {
+            const j = dots[e];
+            const dx = x - xy[2 * j];
+            const dy = y - xy[2 * j + 1];
+            const d = dx * dx + dy * dy;
+            if (d >= far || j === i) continue;
+            size = insert(dist, ids, size, d, j);
+            if (size === k) far = dist[k - 1];
+          }
+        }
+      }
     }
     const own = index.subarray(i * k, (i + 1) * k);
     for (const j of ids) if (own.includes(j)) hits++;
