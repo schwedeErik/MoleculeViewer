@@ -4,7 +4,7 @@ import { useTheme } from '../theme';
 import { BALANCED, type Goals } from './layout';
 import { K } from './neighbours';
 import type { Shown } from './layout.worker';
-import { LIMITS, groupColor, type GroupInfo, type UntangleState } from './useUntangle';
+import { LIMITS, MIN_POINTS, groupColor, type GroupInfo, type UntangleState } from './useUntangle';
 
 /** Groups with a drawing in the legend, largest first. */
 const DRAWN = 6;
@@ -42,6 +42,9 @@ function about(n: number): string {
   return (Math.round(n / p) * p).toLocaleString();
 }
 
+/** "the selected group" or "the 3 selected groups" */
+const selectedGroups = (n: number) => (n === 1 ? 'the selected group' : `the ${n} selected groups`);
+
 /** Button bar at the bottom of the map. */
 export function UntanglePanel({
   state,
@@ -51,7 +54,9 @@ export function UntanglePanel({
   exact,
   onExact,
   overview,
+  selection,
   onShow,
+  onSelection,
   onCancel,
   onMove,
   onStop,
@@ -74,7 +79,11 @@ export function UntanglePanel({
   onExact: (exact: boolean) => void;
   /** The map is coloured by the groups of the whole map. */
   overview: boolean;
+  /** Groups selected on the map, or among those on screen, and how many molecules they have. */
+  selection: { groups: number; molecules: number } | null;
   onShow: () => void;
+  /** Group only the molecules of the selected groups. */
+  onSelection: () => void;
   /** Give up finding groups. */
   onCancel: () => void;
   /** Rearrange, starting from the map or going on from where it was stopped. */
@@ -96,6 +105,9 @@ export function UntanglePanel({
   const on = phase === 'on';
   const again = on && stale;
   const ready = result?.details === 'ready';
+  const few = selection !== null && selection.molecules < MIN_POINTS;
+  /** What is shown are the molecules of selected groups, not the dots in view. */
+  const parts = on ? result?.selection : null;
 
   let text = overview
     ? 'Finer groups, from the dots in view only'
@@ -107,6 +119,15 @@ export function UntanglePanel({
     else if (step === 'loading') text = 'Loading what the molecules look like…';
     else if (step === 'comparing') text = `Comparing ${working.toLocaleString()} molecules…`;
     else text = `Sorting ${working.toLocaleString()} molecules into groups…`;
+  } else if (selection && !again) {
+    const { groups, molecules } = selection;
+    text = `${molecules.toLocaleString()} molecules in ${selectedGroups(groups)}`;
+    if (few) text += ', too few to group';
+    else if (!on && molecules > limit) text = `Groups ${limit.toLocaleString()} of the ${text}`;
+  } else if (parts && result) {
+    const all = `${parts.molecules.toLocaleString()} molecules in ${selectedGroups(parts.groups)}`;
+    if (again) text = `Groups ${limit < parts.molecules ? `${limit.toLocaleString()} of ` : ''}the ${all}`;
+    else text = result.shown < parts.molecules ? `${result.shown.toLocaleString()} of the ${all}` : `All ${all}`;
   } else if (on && result && !again) {
     const shown = result.shown.toLocaleString();
     if (result.top) text = `${shown} of the dots in view, from the highest-ranked`;
@@ -121,10 +142,21 @@ export function UntanglePanel({
 
   return (
     <div data-ds-ui className="float-panel untangle-panel" role="group" aria-label="Similar groups">
-      {(!on || again) && (
+      {selection && phase !== 'working' && !again && (
         <button
           type="button"
           className="btn btn-primary"
+          onClick={onSelection}
+          disabled={few || phase === 'returning' || (on && !ready)}
+          title="Finds finer groups among the molecules of the selected groups only, wherever they are on the map"
+        >
+          Group only the selected
+        </button>
+      )}
+      {(!on || again) && (
+        <button
+          type="button"
+          className={selection && !again && phase !== 'working' ? 'btn' : 'btn btn-primary'}
           onClick={onShow}
           disabled={phase === 'working' || phase === 'returning'}
         >
@@ -136,7 +168,7 @@ export function UntanglePanel({
           Cancel
         </button>
       )}
-      {(phase === 'off' || (on && move === 'off')) && (
+      {(phase === 'off' || (on && move === 'off' && parts?.by !== 'result')) && (
         <>
           <label className="untangle-limit" title="More dots give a fuller picture and take longer: 250,000 can take a minute">
             At most
@@ -148,13 +180,15 @@ export function UntanglePanel({
               ))}
             </select>
           </label>
-          <label
-            className="untangle-move"
-            title={`Shows exactly ${limit.toLocaleString()} dots in every view, or all molecules where the map has fewer. Moving the Detail slider ends this.`}
-          >
-            <input type="checkbox" checked={exact} onChange={(e) => onExact(e.target.checked)} />
-            Show exactly that many
-          </label>
+          {!parts && (
+            <label
+              className="untangle-move"
+              title={`Shows exactly ${limit.toLocaleString()} dots in every view, or all molecules where the map has fewer. Moving the Detail slider ends this.`}
+            >
+              <input type="checkbox" checked={exact} onChange={(e) => onExact(e.target.checked)} />
+              Show exactly that many
+            </label>
+          )}
         </>
       )}
       {on && (
@@ -258,23 +292,25 @@ function GroupCard({
   group,
   label,
   color,
-  pinned,
+  selected,
+  small,
   loading,
   lookupSmiles,
   onPoint,
   onLeave,
-  onPin
+  onSelect
 }: {
   group: GroupInfo;
   label: string;
   color: string;
-  pinned: boolean;
+  selected: boolean;
+  small: boolean;
   /** Its typical molecule is not known yet. */
   loading: boolean;
   lookupSmiles: (rank: number) => Promise<string | null>;
   onPoint: (e: MouseEvent) => void;
   onLeave: () => void;
-  onPin: (e: MouseEvent) => void;
+  onSelect: (e: MouseEvent) => void;
 }) {
   const [smiles, setSmiles] = useState<string | null>(null);
   useEffect(() => {
@@ -294,43 +330,44 @@ function GroupCard({
       type="button"
       className="group-card"
       style={{ '--group-color': color } as CSSProperties}
-      aria-pressed={pinned}
+      aria-pressed={selected}
       aria-label={`${label}, ${group.size} molecules`}
       onPointerMove={onPoint}
       onPointerLeave={onLeave}
-      onClick={onPin}
+      onClick={onSelect}
     >
       {smiles ? (
-        <SmilesStructure smiles={smiles} width={126} height={84} alt={`Typical molecule of ${label}`} />
+        <SmilesStructure smiles={smiles} width={small ? 78 : 126} height={small ? 56 : 84} alt={`Typical molecule of ${label}`} />
       ) : (
         <div className="group-card-empty">{loading && 'Loading…'}</div>
       )}
       <span className="group-card-label">
         <span className="group-swatch" />
-        {group.size.toLocaleString()} molecules
+        {group.size.toLocaleString()}
+        {!small && ' molecules'}
       </span>
     </button>
   );
 }
 
 /**
- * Legend for the group colours: a typical structure of the largest groups, or of
- * the chosen group and those most similar to it. Takes the place of the rank legend.
+ * Legend for the group colours: a typical structure of the largest groups and of all selected
+ * ones, and below those most similar to the last selected. Takes the place of the rank legend.
  */
 export function GroupsPanel({
   groups,
-  pinned,
+  selected,
   overview,
   apart = false,
   loading = false,
   lookupSmiles,
   onFocus,
-  onPin
+  onSelect
 }: {
   /** All groups, largest first. */
   groups: GroupInfo[];
-  /** Group that is kept standing out, or -1. */
-  pinned: number;
+  /** Groups the user selected, in this order; they stay standing out. */
+  selected: number[];
   /** Given for the groups of the whole map, not of one view: shown above them. */
   overview?: ReactNode;
   /** The layout pulls the groups apart (see Overview.apart). */
@@ -340,55 +377,66 @@ export function GroupsPanel({
   lookupSmiles: (rank: number) => Promise<string | null>;
   /** Group to make stand out while the pointer is on its card, or -1. */
   onFocus: (group: number) => void;
-  /** Group to keep standing out, or -1. */
-  onPin: (group: number) => void;
+  onSelect: (groups: number[]) => void;
 }) {
   const theme = useTheme();
-  const chosen = groups[pinned];
-  /** Where a card was clicked. The cards change then, and the one that ends up under the pointer was not pointed at. */
+  /** The largest groups keep their places, so that several can be selected one after another. */
+  const shown = groups.slice(0, DRAWN).map((_, g) => g);
+  shown.push(...selected.filter((g) => g >= DRAWN));
+  const similar = groups[selected[selected.length - 1]]?.similar ?? [];
+  /** Where a card was clicked. Others may move then, and one that ends up under the pointer was not pointed at. */
   const clicked = useRef<{ x: number; y: number } | null>(null);
   const point = (g: number, { clientX: x, clientY: y }: MouseEvent) => {
     if (clicked.current && Math.hypot(x - clicked.current.x, y - clicked.current.y) < MOVED_ON) return;
     clicked.current = null;
     onFocus(g);
   };
-  const pin = (g: number, { clientX: x, clientY: y }: MouseEvent) => {
+  const select = (next: number[], { clientX: x, clientY: y }: MouseEvent) => {
     clicked.current = { x, y };
     onFocus(-1);
-    onPin(g);
+    onSelect(next);
   };
-  const card = (g: number) => (
+  const card = (g: number, small = false) => (
     <GroupCard
       key={g}
       group={groups[g]}
       label={`Group ${g + 1}`}
       color={groupColor(theme, groups[g].color)}
-      pinned={pinned === g}
+      selected={selected.includes(g)}
+      small={small}
       loading={loading}
       lookupSmiles={lookupSmiles}
       onPoint={(e) => point(g, e)}
       onLeave={() => onFocus(-1)}
-      onPin={(e) => pin(pinned === g ? -1 : g, e)}
+      onSelect={(e) => select(selected.includes(g) ? selected.filter((other) => other !== g) : [...selected, g], e)}
     />
   );
   return (
     <section data-ds-ui className="float-panel groups-panel" aria-label="Groups of similar molecules">
       {overview}
-      <h2>{chosen ? 'Most similar groups' : overview ? 'Similar molecules in the whole map' : 'Groups of similar molecules'}</h2>
-      <div className="groups-grid">{(chosen ? [pinned, ...chosen.similar] : groups.slice(0, DRAWN).map((_, g) => g)).map(card)}</div>
-      {chosen ? (
+      <h2>{overview ? 'Similar molecules in the whole map' : 'Groups of similar molecules'}</h2>
+      <div className="groups-grid">{shown.map((g) => card(g))}</div>
+      {similar.length > 0 && (
         <>
-          <div>The group you chose, then those most similar to it, closest first. The map cannot show this: groups side by side there may be unrelated.</div>
-          <button type="button" className="btn" onClick={(e) => pin(-1, e)}>
-            Show the largest groups
+          <h2 title="Closest first. The map cannot show this: groups side by side there may be unrelated.">
+            Most similar to the last one selected
+          </h2>
+          <div className="groups-grid groups-grid-small">{similar.map((g) => card(g, true))}</div>
+        </>
+      )}
+      {selected.length > 0 ? (
+        <>
+          <div>Click more drawings or dots to add their groups, or a selected drawing to take it out.</div>
+          <button type="button" className="btn" onClick={(e) => select([], e)}>
+            Clear selection
           </button>
         </>
       ) : (
         <>
           <div>
             {overview
-              ? 'Point at a drawing to see its group, with the most similar groups fainter. Click it, or any dot, to keep it.'
-              : 'Point at a dot or a drawing to see its group, with the most similar groups fainter. Click to keep it.'}
+              ? 'Point at a drawing to see its group, with the most similar groups fainter. Click it, or any dot, to select it.'
+              : 'Point at a dot or a drawing to see its group, with the most similar groups fainter. Click to select it.'}
           </div>
           {groups.length > DRAWN && (
             <div>

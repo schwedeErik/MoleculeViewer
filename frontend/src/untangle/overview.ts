@@ -32,12 +32,13 @@ type Index = {
 const RELATED = 0.6;
 const DIMMED = 0.13;
 
-/** Colour of every group on the map; with a ``chosen`` group (-1: none) the others fade into the background. */
-export function overviewColors({ groups }: Overview, theme: Theme, chosen: number): string[] {
+/** Colour of every group on the map; with ``chosen`` groups the others fade into the background. */
+export function overviewColors({ groups }: Overview, theme: Theme, chosen: number[]): string[] {
   const channels = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
   const back = channels(MAP_COLORS[theme].background);
   return groups.map(({ color }, g) => {
-    const share = chosen < 0 || g === chosen ? 1 : groups[chosen].similar.includes(g) ? RELATED : DIMMED;
+    const related = chosen.length === 1 && groups[chosen[0]].similar.includes(g);
+    const share = chosen.length === 0 || chosen.includes(g) ? 1 : related ? RELATED : DIMMED;
     const own = channels(GROUP_COLORS[theme][color % GROUP_COLORS[theme].length]);
     return '#' + own.map((v, i) => Math.round(back[i] + (v - back[i]) * share).toString(16).padStart(2, '0')).join('');
   });

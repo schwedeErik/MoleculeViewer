@@ -25,8 +25,10 @@ const KEEP_HELP = 20_000;
 type View = { n: number; dims: number; vec: Int8Array; xy: Float32Array; /** Of the view, in map units. */ width: number };
 
 export type WorkerRequest =
-  /** One of these three at a time: end the worker to start another one before the answer. */
+  /** One of these four at a time: end the worker to start another one before the answer. */
   | ({ id: number; type: 'groups' } & View)
+  /** Only these molecules of the last ``groups`` or ``details`` request, by their numbers there; answered like ``groups``. */
+  | { id: number; type: 'part'; of: Int32Array; width: number }
   /** Only the groups, by pairs of similar molecules that are known already, two and two, each pair once. */
   | { id: number; type: 'pairs'; n: number; pairs: Int32Array }
   /** The rest for the groups of the last ``pairs`` request; answered like ``groups``. */
@@ -76,6 +78,8 @@ export type ProgressReply = { id: number; type: 'progress' };
 export type WorkerReply = GroupsReply | PairsReply | ProgressReply | MoveReply | { id: number; type: 'error'; error: string };
 
 let last: {
+  dims: number;
+  vec: Int8Array;
   start: (goals: Goals) => Layout;
   shown: (xy: Float32Array) => Shown;
   /** Places on the map. */
@@ -214,6 +218,18 @@ function begin() {
   end = MAX_ROUNDS;
 }
 
+/** What is known of some of the molecules of the last request. */
+function partOf(of: Int32Array, width: number): View {
+  if (!last) throw new Error('these molecules were not grouped yet');
+  const { dims, vec, from } = last;
+  const part: View = { n: of.length, dims, vec: new Int8Array(of.length * dims), xy: new Float32Array(2 * of.length), width };
+  of.forEach((i, p) => {
+    part.vec.set(vec.subarray(i * dims, (i + 1) * dims), p * dims);
+    part.xy.set(from.subarray(2 * i, 2 * i + 2), 2 * p);
+  });
+  return part;
+}
+
 async function answer(request: WorkerRequest) {
   const { id } = request;
   if (request.type === 'weigh') {
@@ -232,10 +248,10 @@ async function answer(request: WorkerRequest) {
     const sizes = bySize(of);
     grouped = { pairs, of };
     send({ id, type: 'pairs', of, sizes });
-  } else if (request.type === 'groups' || request.type === 'details') {
+  } else if (request.type === 'groups' || request.type === 'part' || request.type === 'details') {
+    const { n, dims, vec, xy, width } = request.type === 'part' ? partOf(request.of, request.width) : request;
     last?.arranger?.destroy();
     last = null;
-    const { n, dims, vec, xy, width } = request;
     const known = request.type === 'details' ? grouped : null;
     grouped = null;
     if (request.type === 'details' && known?.of.length !== n) throw new Error('these molecules were not grouped yet');
@@ -258,7 +274,7 @@ async function answer(request: WorkerRequest) {
       }
       return new Arranger(neighbours, vec, dims, xy, pullsFor(goals));
     };
-    last = { start, shown, from: xy, onMap: null, arranger: null, goals: BALANCED };
+    last = { dims, vec, start, shown, from: xy, onMap: null, arranger: null, goals: BALANCED };
     let groups: Groups;
     if (known) {
       joinSmall(known.of, neighbours);

@@ -122,12 +122,12 @@ export class UntangleOverlay {
   /** Whether to draw trails from the places on the map. */
   private trails = false;
   private hovered = -1;
-  /** Group of the card under the pointer, and the group the user clicked; -1 for none. */
+  /** Group of the card under the pointer, or -1, and the groups the user selected. */
   private card = -1;
-  private pinned = -1;
-  /** Group that stands out now, and the one that will once the pointer has stayed. */
-  private focused = -1;
-  private next = { group: -1, since: 0 };
+  private selected: number[] = [];
+  /** Groups that stand out now, and those that will once the pointer has stayed. */
+  private focused: number[] = [];
+  private next = { groups: [] as number[], since: 0 };
   /** Members of each group, and how far each stands out (0 to 1). */
   private members: number[][] = [];
   private emphasis: number[] = [];
@@ -156,12 +156,12 @@ export class UntangleOverlay {
     this.alpha = 1;
     this.hovered = -1;
     this.card = -1;
-    // A group that is kept stands out at once, so that nothing flickers when only details have changed.
-    this.focused = this.pinned;
-    this.next = { group: this.pinned, since: 0 };
+    // Selected groups stand out at once, so that nothing flickers when only details have changed.
+    this.focused = this.selected;
+    this.next = { groups: this.selected, since: 0 };
     this.members = points.colors.map(() => []);
     points.group.forEach((g, i) => this.members[g].push(i));
-    this.emphasis = points.colors.map((_, g) => Number(g === this.pinned));
+    this.emphasis = points.colors.map((_, g) => Number(this.selected.includes(g)));
     this.prepareLayer();
     this.setProgress(0);
     this.drawn = '';
@@ -231,9 +231,9 @@ export class UntangleOverlay {
     this.card = group;
   }
 
-  /** Keep one group standing out; -1 clears. */
-  pin(group: number) {
-    this.pinned = group;
+  /** Keep these groups standing out. */
+  select(groups: number[]) {
+    this.selected = groups;
   }
 
   /** Dots are on their way, so none can be pointed at. */
@@ -394,16 +394,15 @@ export class UntangleOverlay {
   }
 
   private updateFocus(now: number) {
-    let group = this.card;
-    if (group < 0) group = this.pinned;
-    if (group < 0 && this.hovered >= 0) group = this.points!.group[this.hovered];
-    if (group !== this.next.group) this.next = { group, since: now };
-    if (now - this.next.since >= DWELL_MS) this.focused = group;
+    let groups = this.card < 0 ? this.selected : [this.card];
+    if (groups.length === 0 && this.hovered >= 0) groups = [this.points!.group[this.hovered]];
+    if (groups.join() !== this.next.groups.join()) this.next = { groups, since: now };
+    if (now - this.next.since >= DWELL_MS) this.focused = groups;
     const change = Math.min(1, (now - this.lastTick) / FOCUS_MS);
     this.lastTick = now;
-    const related = this.points!.similar[this.focused] ?? [];
+    const related = (this.focused.length === 1 && this.points!.similar[this.focused[0]]) || [];
     this.emphasis = this.emphasis.map((e, g) => {
-      const goal = g === this.focused ? 1 : related.includes(g) ? RELATED : 0;
+      const goal = this.focused.includes(g) ? 1 : related.includes(g) ? RELATED : 0;
       return e + Math.min(change, Math.max(-change, goal - e));
     });
   }

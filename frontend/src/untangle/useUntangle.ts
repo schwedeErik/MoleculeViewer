@@ -12,7 +12,8 @@ import type { Bounds, Points, VectorStore } from './vectorStore';
 
 /** The user's choices for how many molecules are grouped at once at most; a fuller view uses a sample of this size. */
 export const LIMITS = [2_000, 5_000, 10_000, 20_000, 50_000, 100_000, 250_000];
-const MIN_POINTS = 30;
+/** Fewer molecules than this are not grouped. */
+export const MIN_POINTS = 30;
 /** Vectors of up to this many molecules are fetched before the user asks for them, in views with up to so many dots. */
 const AHEAD = 2_000;
 const AHEAD_IN_VIEW = 20_000;
@@ -23,6 +24,15 @@ const SHOW_EVERY = 10;
 
 /** A group: how many molecules, the rank of its most typical one (null while that is not known), the number of its colour, and the groups most similar to it. */
 export type GroupInfo = { size: number; rank: number | null; color: number; similar: number[] };
+
+/** What is grouped: the dots in view, all molecules of some groups of the whole map, or some groups of the last result. */
+type Scope =
+  | { from: 'view' }
+  | { from: 'map'; has: (rank: number) => boolean; groups: number; molecules: number }
+  | { from: 'result'; of: Int32Array; groups: number; molecules: number };
+const VIEW: Scope = { from: 'view' };
+/** What the dots on screen were picked by. */
+type Origin = { bounds: Bounds; budget: number; limit: number; scope: Scope };
 
 export type UntangleState = {
   /** This map has vectors. */
@@ -37,6 +47,8 @@ export type UntangleState = {
   error: string | null;
   result: {
     shown: number;
+    /** Only the molecules of groups the user selected, wherever they are: how many groups and molecules that were. */
+    selection: { by: 'map' | 'result'; groups: number; molecules: number } | null;
     /** All dots in view were used, not a sample. */
     complete: boolean;
     /** No more molecules appear in view with more detail. */
@@ -55,8 +67,8 @@ export type UntangleState = {
     /** Until they were ready, from the start. */
     detailsMs: number;
   } | null;
-  /** Group that is kept standing out, or -1. */
-  pinned: number;
+  /** Groups the user selected, in this order. */
+  selected: number[];
   /** Rearranged so that similar molecules sit together. */
   move: 'off' | 'running' | 'settling' | 'on';
   /** Rounds of the layout done so far. */
@@ -77,13 +89,13 @@ const IDLE: UntangleState = {
   stale: false,
   error: null,
   result: null,
-  pinned: -1,
+  selected: [],
   move: 'off',
   rounds: 0,
   goals: BALANCED,
   shares: null
 };
-const OFF = { phase: 'off', stale: false, result: null, pinned: -1, move: 'off', shares: null } as const;
+const OFF: Partial<UntangleState> = { phase: 'off', stale: false, result: null, selected: [], move: 'off', shares: null };
 
 const area = (b: Bounds) => (b.x[1] - b.x[0]) * (b.y[1] - b.y[0]);
 function shared(a: Bounds, b: Bounds): number {
@@ -147,8 +159,8 @@ export function useUntangle({
   const busy = useRef(false);
   /** Goes up whenever running work should be dropped. */
   const run = useRef(0);
-  const current = useRef<{ points: Points; group: Int32Array; colors: number[]; bounds: Bounds; budget: number; limit: number } | null>(null);
-  const pinned = useRef(-1);
+  const current = useRef<({ points: Points; group: Int32Array; colors: number[] } & Origin) | null>(null);
+  const selected = useRef<number[]>([]);
   const settle = useRef<number | undefined>(undefined);
   /** Slider that shows the place in the movement; set directly, not through React, as it changes every frame. */
   const slider = useRef<HTMLInputElement>(null);
@@ -187,7 +199,7 @@ export function useUntangle({
     interrupt();
     active.current = false;
     current.current = null;
-    pinned.current = -1;
+    selected.current = [];
     overlay.current?.destroy();
     overlay.current = null;
     host.current?.removeAttribute('data-untangled');
@@ -205,7 +217,7 @@ export function useUntangle({
   );
 
   const ask = useCallback(
-    <Request extends WorkerRequest & { type: 'groups' | 'pairs' | 'details' }>(
+    <Request extends WorkerRequest & { type: 'groups' | 'part' | 'pairs' | 'details' }>(
       request: Request,
       onProgress?: () => void
     ): Promise<Request['type'] extends 'pairs' ? PairsReply : GroupsReply> => {
@@ -236,15 +248,20 @@ export function useUntangle({
       if (!view || !store.current) return;
       const from = current.current;
       const budget = budgetRef.current;
+      /** The view decides what is grouped; selected groups are shown wherever it is. */
+      const byView = from?.scope.from === 'view';
       const stale =
         from !== null &&
-        (shared(view.bounds, from.bounds) < 0.75 * area(view.bounds) ||
-          // Zoomed in, and there are more molecules here than were grouped.
-          (!from.points.whole && area(view.bounds) < 0.4 * area(from.bounds)) ||
-          // The map now draws other dots than were grouped.
-          (budget !== from.budget && store.current.estimate(view.bounds) > Math.min(budget, from.budget)) ||
+        ((byView &&
+          (shared(view.bounds, from.bounds) < 0.75 * area(view.bounds) ||
+            // Zoomed in, and there are more molecules here than were grouped.
+            (!from.points.whole && area(view.bounds) < 0.4 * area(from.bounds)) ||
+            // The map now draws other dots than were grouped.
+            (budget !== from.budget && store.current.estimate(view.bounds) > Math.min(budget, from.budget)))) ||
           // Another number of them would be grouped now.
-          (limitRef.current !== from.limit && (limitRef.current < from.points.n || !from.points.complete)));
+          (from.scope.from !== 'result' &&
+            limitRef.current !== from.limit &&
+            (limitRef.current < from.points.n || !from.points.complete)));
       patch({ stale, error: null }); // an error was about the earlier view
       // Fetch ahead so the button answers quickly.
       if (!loadingRef.current && (inViewRef.current ?? Infinity) <= AHEAD_IN_VIEW) {
@@ -266,7 +283,7 @@ export function useUntangle({
       points: Points,
       groups: Omit<Groups, 'typical'> & { typical: number[] | null },
       { neighbours, k }: Pick<GroupsReply, 'neighbours' | 'k'>,
-      from: { bounds: Bounds; budget: number; limit: number },
+      from: Origin,
       times: Pick<NonNullable<UntangleState['result']>, 'loadMs' | 'computeMs' | 'details' | 'detailsMs'>
     ) => {
       const el = host.current;
@@ -279,13 +296,17 @@ export function useUntangle({
         (i) => old?.colors[before.get(points.rank[i]) ?? -1] ?? mapColorRef.current(points.rank[i])
       );
 
-      // Follow the pinned group: it is now the group that most of its molecules still in view are in.
-      const count = new Array<number>(groups.sizes.length).fill(0);
+      // Follow the selected groups: each is now the group that most of its molecules still shown are in.
+      const count = selected.current.map(() => new Array<number>(groups.sizes.length).fill(0));
       points.rank.forEach((rank, i) => {
-        if (pinned.current >= 0 && before.get(rank) === pinned.current) count[groups.of[i]]++;
+        const s = selected.current.indexOf(before.get(rank) ?? -1);
+        if (s >= 0) count[s][groups.of[i]]++;
       });
-      const most = Math.max(...count);
-      pinned.current = 2 * most > count.reduce((a, b) => a + b, 0) ? count.indexOf(most) : -1;
+      const now = count.map((of) => {
+        const most = Math.max(...of);
+        return 2 * most > of.reduce((a, b) => a + b, 0) ? of.indexOf(most) : -1;
+      });
+      selected.current = [...new Set(now)].filter((group) => group >= 0);
 
       current.current = { points, group: groups.of, colors, ...from };
       overlay.current ??= new UntangleOverlay(
@@ -297,7 +318,7 @@ export function useUntangle({
         }
       );
       const logMax = logMaxRank(maxRank.current ?? 2);
-      overlay.current.pin(pinned.current);
+      overlay.current.select(selected.current);
       overlay.current.showTrails(trailsRef.current);
       overlay.current.show({
         from: points.xy,
@@ -315,9 +336,10 @@ export function useUntangle({
         phase: 'on',
         move: 'off',
         shares: null,
-        pinned: pinned.current,
+        selected: selected.current,
         result: {
           shown: points.n,
+          selection: from.scope.from === 'view' ? null : { by: from.scope.from, groups: from.scope.groups, molecules: from.scope.molecules },
           complete: points.complete,
           whole: points.whole,
           top: points.top,
@@ -334,8 +356,8 @@ export function useUntangle({
     [host, maxRank, patch, plot]
   );
 
-  /** Colour the molecules in view by group, in place. */
-  const showGroups = useCallback(async () => {
+  /** Colour the molecules of the ``scope`` by group, in place. */
+  const group = useCallback(async (scope: Scope) => {
     const view = readMapView(plot.current);
     const vectors = store.current;
     if (!view || !host.current || !vectors) return;
@@ -343,14 +365,15 @@ export function useUntangle({
     interrupt(); // details of the last view may still be on their way
     const { bounds } = view;
     const width = bounds.x[1] - bounds.x[0];
-    const from = { bounds, budget: budgetRef.current, limit: limitRef.current };
+    const from: Origin = { bounds, budget: budgetRef.current, limit: limitRef.current, scope };
     const maxIx = exactRef.current ? null : view.maxIx;
-    patch({ phase: 'working', step: lists.current ? 'lists' : 'loading', error: null });
+    const near = scope.from === 'view' ? lists.current : null;
+    patch({ phase: 'working', step: near ? 'lists' : 'loading', error: null });
     /** The groups are on screen, and only details are missing. */
     let shown = false;
     try {
       const start = performance.now();
-      const listed = await lists.current?.collect(bounds, maxIx, from.limit).catch((e) => {
+      const listed = await near?.collect(bounds, maxIx, from.limit).catch((e) => {
         console.warn('Grouping without the prepared lists', e);
         return null;
       });
@@ -374,8 +397,34 @@ export function useUntangle({
         present(listed, reply.groups, reply, from, { ...times, details: 'ready', detailsMs: performance.now() - start });
         return;
       }
+      const onProgress = () => {
+        if (id === run.current) patch({ step: 'grouping' });
+      };
+      if (scope.from === 'result') {
+        const { of } = scope;
+        const { rank, xy } = current.current!.points;
+        const points: Points = {
+          n: of.length,
+          rank: Uint32Array.from(of, (i) => rank[i]),
+          xy: Float32Array.from({ length: 2 * of.length }, (_, a) => xy[2 * of[a >> 1] + (a % 2)]),
+          complete: true,
+          whole: true,
+          top: false,
+          partly: false
+        };
+        patch({ step: 'comparing', working: points.n });
+        const reply = await ask({ id, type: 'part', of, width }, onProgress);
+        if (id !== run.current) return;
+        const computeMs = performance.now() - start;
+        selected.current = []; // they are taken apart now
+        patch({ stale: false });
+        present(points, reply.groups, reply, from, { loadMs: 0, computeMs, details: 'ready', detailsMs: computeMs });
+        return;
+      }
       patch({ step: 'loading' });
-      const points = await vectors.collect(bounds, maxIx, from.limit);
+      const points = await (scope.from === 'map'
+        ? vectors.gather(scope.has, scope.molecules, from.limit, () => id !== run.current)
+        : vectors.collect(bounds, maxIx, from.limit));
       if (id !== run.current) return;
       if (points.n < MIN_POINTS) {
         throw new Error(points.partly ? 'Too few dots here have fingerprints yet: zoom out a little.' : 'Too few dots in view to group.');
@@ -383,9 +432,7 @@ export function useUntangle({
       const loadMs = performance.now() - start;
       const { n, dims, vec, xy } = points;
       patch({ step: 'comparing', working: n });
-      const reply = await ask({ id, type: 'groups', n, dims, vec, xy, width }, () => {
-        if (id === run.current) patch({ step: 'grouping' });
-      });
+      const reply = await ask({ id, type: 'groups', n, dims, vec, xy, width }, onProgress);
       if (id !== run.current) return;
       const detailsMs = performance.now() - start;
       patch({ stale: false });
@@ -402,6 +449,27 @@ export function useUntangle({
       patch({ ...OFF, error: e instanceof Error ? e.message : String(e) });
     }
   }, [ask, drop, host, interrupt, onViewChange, patch, plot, present]);
+
+  /** Group the dots in view, or the selected groups again after another number of dots was chosen. */
+  const showGroups = useCallback(() => {
+    const scope = active.current ? current.current?.scope : undefined;
+    return group(scope?.from === 'map' ? scope : VIEW);
+  }, [group]);
+
+  /** Group only the molecules of some groups of the whole map, wherever they are. */
+  const groupPicked = useCallback(
+    (has: (rank: number) => boolean, groups: number, molecules: number) => group({ from: 'map', has, groups, molecules }),
+    [group]
+  );
+
+  /** Group only the molecules of the selected groups on screen. */
+  const groupSelected = useCallback(async () => {
+    const from = current.current;
+    const groups = selected.current;
+    if (!from || groups.length === 0) return;
+    const of = Int32Array.from(from.group.keys()).filter((i) => groups.includes(from.group[i]));
+    await group({ from: 'result', of, groups: groups.length, molecules: of.length });
+  }, [group]);
 
   /** Give up finding groups. */
   const cancel = useCallback(() => {
@@ -480,7 +548,7 @@ export function useUntangle({
       patch({ phase: 'returning' });
       layer.highlight(-1);
       layer.focus(-1);
-      layer.pin(-1);
+      layer.select([]);
       if (state.move !== 'off') await layer.moveTo(0);
       if (id !== run.current) return;
       await layer.fadeOut();
@@ -504,23 +572,25 @@ export function useUntangle({
   /** Go to any place in the movement, from 0 (map) to 1 (together). */
   const scrub = useCallback((t: number) => overlay.current?.scrubTo(t), []);
 
-  /** Keep one group standing out (-1: none). */
-  const pinGroup = useCallback(
-    (group: number) => {
-      pinned.current = group;
-      overlay.current?.pin(group);
-      patch({ pinned: group });
+  /** Select these groups; they stay standing out. */
+  const selectGroups = useCallback(
+    (groups: number[]) => {
+      selected.current = groups;
+      overlay.current?.select(groups);
+      patch({ selected: groups });
     },
     [patch]
   );
 
-  /** A click on the map while the groups are shown: keep the dot's group, or none on empty space. */
+  /** A click on the map while the groups are shown: select the dot's group too. */
   const clickAt = useCallback(
     (x: number, y: number) => {
       const layer = overlay.current;
-      if (active.current && layer && !layer.moving) pinGroup(layer.groupOf(layer.hit(x, y)));
+      if (!active.current || !layer || layer.moving) return;
+      const group = layer.groupOf(layer.hit(x, y));
+      if (group >= 0 && !selected.current.includes(group)) selectGroups([...selected.current, group]);
     },
-    [pinGroup]
+    [selectGroups]
   );
 
   /** Make one group stand out while its card is under the pointer; -1 clears. */
@@ -551,5 +621,5 @@ export function useUntangle({
     [drop]
   );
 
-  return { state, active, setStore, onViewChange, showGroups, cancel, startMoving, stopMoving, moveBack, setGoals, scrub, slider, trails, setTrails, restore, pointAt, clickAt, pinGroup, focusGroup };
+  return { state, active, setStore, onViewChange, showGroups, groupPicked, groupSelected, cancel, startMoving, stopMoving, moveBack, setGoals, scrub, slider, trails, setTrails, restore, pointAt, clickAt, selectGroups, focusGroup };
 }

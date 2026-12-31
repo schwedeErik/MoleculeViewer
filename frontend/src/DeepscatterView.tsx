@@ -1,5 +1,5 @@
 import Scatterplot from 'deepscatter';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiBase, deepscatterTilesUrl, isStatic, loadDatasetsCatalog } from './config';
 import {
   DEFAULT_LOD_LEVEL,
@@ -104,10 +104,10 @@ function readLiveMaxIx(plot: InstanceType<typeof Scatterplot> | null): number | 
 }
 
 /**
- * Colours of the map: by group, one of them standing out if ``chosen``, or by rank when there is
+ * Colours of the map: by group, the ``chosen`` ones standing out, or by rank when there is
  * no overview. A map without a ranking (``maxRank`` 0) then has one colour.
  */
-function colorEncoding(theme: Theme, maxRank: number, overview: Overview | null, chosen = -1) {
+function colorEncoding(theme: Theme, maxRank: number, overview: Overview | null, chosen: number[] = []) {
   if (overview) return { field: 'group', domain: groupNames(overview), range: overviewColors(overview, theme, chosen) };
   const range = maxRank ? RANK_SCALE[theme].range : [PLAIN_COLOR[theme], PLAIN_COLOR[theme]];
   return { field: 'rank', domain: [1, Math.max(2, maxRank)], range, transform: 'log' };
@@ -395,9 +395,9 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   /** Groups of the whole map, for the maps that have them. */
   const [overview, setOverview] = useState<Overview | null>(null);
   const shownOverview = colorBy === 'groups' || !ranked ? overview : null;
-  /** Group of the whole map whose drawing is under the pointer, and the one the user clicked; -1 for none. */
+  /** Group of the whole map whose drawing is under the pointer (or -1), and the ones the user selected. */
   const [focusedGroup, setFocusedGroup] = useState(-1);
-  const [pinnedGroup, setPinnedGroup] = useState(-1);
+  const [selectedGroups, setSelectedGroups] = useState<number[]>([]);
   const untangle = useUntangle({
     plot: plotRef,
     host: mapAreaRef,
@@ -413,7 +413,10 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   });
   clickGroupRef.current = (x, y, point) => {
     if (untangle.active.current) untangle.clickAt(x, y);
-    else if (shownOverview) setPinnedGroup(point ? shownOverview.groupOf(point.rank) : -1);
+    else if (shownOverview && point) {
+      const group = shownOverview.groupOf(point.rank);
+      setSelectedGroups((groups) => (groups.includes(group) ? groups : [...groups, group]));
+    }
   };
   const { active: untangleActive, setStore: setUntangleStore, onViewChange: onUntangleViewChange } = untangle;
   const lookupSmiles = useCallback(
@@ -572,7 +575,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       setSelected(null);
       setOverview(null);
       setFocusedGroup(-1);
-      setPinnedGroup(-1);
+      setSelectedGroups([]);
 
       await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
       if (cancelled) return;
@@ -845,7 +848,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   // Under the groups of a single view it goes back to the rank (or to one colour): two sets of
   // groups would mix.
   const viewGrouped = untangle.state.phase === 'on';
-  const chosenGroup = focusedGroup >= 0 ? focusedGroup : pinnedGroup;
+  const chosenGroups = useMemo(() => (focusedGroup >= 0 ? [focusedGroup] : selectedGroups), [focusedGroup, selectedGroups]);
   useEffect(() => {
     const plot = plotRef.current;
     if (!plot || !plotReady || !readyRef.current) return;
@@ -854,10 +857,18 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       .plotAPI({
         background_color: MAP_COLORS[theme].background,
         duration: 0,
-        encoding: { color: colorEncoding(theme, maxRankRef.current, viewGrouped ? null : shownOverview, chosenGroup) }
+        encoding: { color: colorEncoding(theme, maxRankRef.current, viewGrouped ? null : shownOverview, chosenGroups) }
       })
       .catch((e) => console.warn('Deepscatter recolouring failed', e));
-  }, [theme, plotReady, shownOverview, viewGrouped, chosenGroup]);
+  }, [theme, plotReady, shownOverview, viewGrouped, chosenGroups]);
+
+  /** The selected groups, of the view when that is grouped and else of the whole map, and all their molecules. */
+  const selectable = viewGrouped ? untangle.state.result : shownOverview;
+  const picked = viewGrouped ? untangle.state.selected : selectedGroups;
+  const selection =
+    selectable && picked.length > 0
+      ? { groups: picked.length, molecules: picked.reduce((sum, g) => sum + selectable.groups[g].size, 0) }
+      : null;
 
   const focusTimerRef = useRef<number | undefined>(undefined);
   const focusOverviewGroup = useCallback((group: number) => {
@@ -1274,8 +1285,17 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
             overview={shownOverview !== null}
             onShow={() => {
               clearHover();
-              setPinnedGroup(-1);
               void untangle.showGroups();
+            }}
+            selection={selection}
+            onSelection={() => {
+              clearHover();
+              if (viewGrouped) void untangle.groupSelected();
+              else if (shownOverview && selection) {
+                const chosen = new Set(selectedGroups);
+                const { groupOf } = shownOverview;
+                void untangle.groupPicked((rank) => chosen.has(groupOf(rank)), selection.groups, selection.molecules);
+              }
             }}
             onCancel={untangle.cancel}
             onMove={(from) => {
@@ -1308,11 +1328,11 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
         {untangle.state.phase === 'on' && untangle.state.result && (
           <GroupsPanel
             groups={untangle.state.result.groups}
-            pinned={untangle.state.pinned}
+            selected={untangle.state.selected}
             loading={untangle.state.result.details === 'loading'}
             lookupSmiles={lookupSmiles}
             onFocus={untangle.focusGroup}
-            onPin={untangle.pinGroup}
+            onSelect={untangle.selectGroups}
           />
         )}
 
@@ -1321,10 +1341,10 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
             overview={colorSwitch || true}
             apart={shownOverview.apart}
             groups={shownOverview.groups}
-            pinned={pinnedGroup}
+            selected={selectedGroups}
             lookupSmiles={lookupSmiles}
             onFocus={focusOverviewGroup}
-            onPin={setPinnedGroup}
+            onSelect={setSelectedGroups}
           />
         )}
 
