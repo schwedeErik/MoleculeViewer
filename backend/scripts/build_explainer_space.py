@@ -3,9 +3,8 @@
 In the explainer's opening, aspirin's embedding collapses to one point in a
 space of molecules, and a few thousand other PubChem compounds grow out around
 it. That space is real: those compounds are a subset of the page's own point
-cloud (the sample's random pick, see build_explainer_data.py), each embedded
-with MoLFormer-XL (app.services.molformer, the model the ranking research
-uses) and placed by a 3D UMAP of the embeddings. Aspirin's own embedding, from
+cloud (see build_explainer_data.py), each embedded with MoLFormer-XL
+(app.services.molformer) and placed by a 3D UMAP of the embeddings. Aspirin's own embedding, from
 molecule.json, is fitted with them, so its point sits where its neighbours are.
 
 Because every point is also a point of the page's cloud, the page can fly each
@@ -16,7 +15,9 @@ one from its place in 3D straight to its place on the map.
 
 Embedding runs on the CPU at about 8 molecules a second, so the default 12,000
 take about 25 minutes; embeddings are cached under data/explainer-cache/ (not
-committed) in blocks, and an interrupted run picks up where it stopped.
+committed) in blocks, with the rank of each molecule, and an interrupted run
+picks up where it stopped. The sample builder takes the cached molecules into
+its next sample, so a new map with the same molecules needs no new embeddings.
 
 Run build_explainer_data and build_explainer_molecule first.
 Writes frontend/public/explainer/<dataset>-space.bin and -space.json:
@@ -40,7 +41,7 @@ import json
 
 import numpy as np
 
-from scripts.build_explainer_data import SAMPLE, load_tiles, repo_root, select, tiles_dir
+from scripts.build_explainer_data import DATASET, embedded_file, load_tiles, map_dir, public_dir, select
 
 COUNT = 12_000
 BLOCK = 1024
@@ -52,7 +53,7 @@ UMAP = {"n_components": 3, "n_neighbors": 30, "min_dist": 0.1, "metric": "cosine
 
 def smiles_for(slug: str, ranks: np.ndarray) -> list[str]:
     """SMILES by rank, read chunk by chunk from the dataset's SMILES store."""
-    store = tiles_dir(slug).parent / "smiles"
+    store = map_dir(slug) / "smiles"
     index = json.loads((store / "index.json").read_text())
     pos = ranks - index["base"]
     chunk, line = pos // index["chunk_size"], pos % index["chunk_size"]
@@ -66,45 +67,51 @@ def smiles_for(slug: str, ranks: np.ndarray) -> list[str]:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--dataset", default="pubchem9m")
+    ap.add_argument("--dataset", default=DATASET)
     ap.add_argument("--count", type=int, default=COUNT)
     ap.add_argument("--partial", action="store_true", help="project the embeddings cached so far; embed nothing")
     args = ap.parse_args()
 
-    root = repo_root()
-    public = root / "frontend" / "public" / "explainer"
+    public = public_dir()
     meta = json.loads((public / f"{args.dataset}-sample.json").read_text())
     molecule = json.loads((public / "molecule.json").read_text())
 
-    # The page's point cloud, as indices into the tiles, exactly as the sample builder picks it.
+    # The page's point cloud, exactly as the sample builder picks it.
     xy, rank = load_tiles(args.dataset)
-    _, _, _, cloud = select(xy, rank, min(SAMPLE, meta["points"]))
-    assert len(cloud) == meta["points"], "sample out of date: rerun build_explainer_data"
-    subset = np.sort(np.random.default_rng(SEED).choice(len(cloud), size=min(args.count, len(cloud)), replace=False))
-    ranks = rank[cloud[subset]].astype(np.int64)
+    frame, pick = select(args.dataset, xy, rank, meta["points"])
+    assert frame == meta["frame"], "sample out of date: rerun build_explainer_data"
+    cloud = rank[pick]
 
-    cache = root / "data" / "explainer-cache"
-    cache.mkdir(parents=True, exist_ok=True)
-    path = cache / f"{args.dataset}-space-{len(subset)}-s{SEED}-molformer.npy"
-    emb = np.load(path) if path.exists() else np.zeros((0, 768), np.float32)
-    print(f"{len(subset):,} molecules of the cloud; {len(emb):,} already embedded", flush=True)
+    path = embedded_file(args.dataset)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        known, emb = (np.load(path)[key] for key in ("rank", "emb"))
+    else:
+        known, emb = np.zeros(0, np.int64), np.zeros((0, 768), np.float32)
+    # Molecules on the edge of the map are embedded but not in the sample.
+    here = np.isin(known, cloud)
+    print(f"{here.sum():,} of {len(known):,} embedded molecules are in the sample", flush=True)
 
-    if not args.partial and len(emb) < len(subset):
+    missing = min(args.count, len(cloud)) - len(known)
+    if not args.partial and missing > 0:
         from app.services.molformer import embed  # heavy import: only when embedding
 
         print("reading SMILES…", flush=True)
-        smiles = smiles_for(args.dataset, ranks)
-        for start in range(len(emb), len(subset), BLOCK):
+        more = np.random.default_rng(SEED).permutation(cloud[~np.isin(cloud, known)])[:missing]
+        smiles = smiles_for(args.dataset, more)
+        for start in range(0, missing, BLOCK):
             block = embed(smiles[start : start + BLOCK], show_progress=False).astype(np.float32)
-            emb = np.concatenate([emb, block])
-            np.save(path, emb)
-            print(f"  embedded {len(emb):,}/{len(subset):,}", flush=True)
+            known, emb = np.concatenate([known, more[start : start + BLOCK]]), np.concatenate([emb, block])
+            np.savez(path, rank=known, emb=emb)
+            print(f"  embedded {len(emb):,}", flush=True)
+        here = np.isin(known, cloud)
 
+    emb = emb[here]
+    by_rank = np.argsort(cloud)
+    subset = by_rank[np.searchsorted(cloud[by_rank], known[here])]
     n = len(emb)
     if n < 500:
         raise SystemExit("fewer than 500 molecules embedded: nothing worth projecting yet")
-    if n < len(subset):
-        print(f"partial: projecting the first {n:,}", flush=True)
 
     import umap  # heavy import
 
@@ -134,7 +141,7 @@ def main() -> None:
     q = np.rint(pts * SCALE).astype(np.int16)
     q2 = np.rint(flat * SCALE).astype(np.int16)
     out_bin = public / f"{args.dataset}-space.bin"
-    out_bin.write_bytes(subset[:n].astype(np.uint16).tobytes() + q[:n].tobytes() + q2[:n].tobytes())
+    out_bin.write_bytes(subset.astype(np.uint16).tobytes() + q[:n].tobytes() + q2[:n].tobytes())
     (public / f"{args.dataset}-space.json").write_text(
         json.dumps(
             {

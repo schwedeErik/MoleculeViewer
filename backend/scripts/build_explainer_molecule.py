@@ -13,7 +13,7 @@ This writes, for that molecule:
   map            where it actually sits on the PubChem map, in the frame of
                  the explainer's point sample (0..1, y up), found by looking
                  its SMILES up in the dataset's SMILES store and its rank in
-                 the map tiles
+                 the map tiles; and the group it is in
 
     python -m scripts.build_explainer_molecule            # all of it
     python -m scripts.build_explainer_molecule --no-embed # keep the stored embedding
@@ -33,16 +33,15 @@ import numpy as np
 from rdkit import Chem
 from rdkit.Chem import AllChem
 
-from scripts.build_explainer_data import load_tiles, repo_root, tiles_dir
+from scripts.build_explainer_data import DATASET, in_frame, load_groups, load_tiles, map_dir, public_dir
 
 NAME = "Aspirin"
 CID = 2244
 SMILES = "CC(=O)OC1=CC=CC=C1C(=O)O"
 CHARGED = "CC(=O)OC1=CC=CC=C1C(=O)[O-]"  # how PubChem-derived datasets often store it
-DATASET = "pubchem9m"
 SEED = 2244  # fixed, so the conformer (and the page) is the same on every build
 
-OUT = repo_root() / "frontend" / "public" / "explainer" / "molecule.json"
+OUT = public_dir() / "molecule.json"
 
 
 def conformer() -> tuple[list[dict], list[dict]]:
@@ -81,7 +80,7 @@ def find_rank(slug: str) -> int:
     """The molecule's rank in the dataset, from its SMILES store (neutral or charged form)."""
     # The store holds the dataset's own (often charged) form: aspirin as the carboxylate.
     forms = {Chem.MolToSmiles(Chem.MolFromSmiles(s)) for s in (SMILES, CHARGED)}
-    store = tiles_dir(slug).parent / "smiles"
+    store = map_dir(slug) / "smiles"
     index = json.loads((store / "index.json").read_text())
     for chunk in range(index["chunks"]):
         text = gzip.decompress((store / index["path"].format(chunk=chunk)).read_bytes()).decode()
@@ -98,13 +97,12 @@ def map_position(slug: str) -> dict:
     hit = np.flatnonzero(ranks == rank)
     if len(hit) == 0:
         raise SystemExit(f"rank {rank} not in the {slug} tiles")
-    x, y = xy[hit[0]]
-    meta = json.loads((OUT.parent / f"{slug}-sample.json").read_text())
-    b = meta["bounds"]
-    nx = (x - b["min_x"]) / (b["max_x"] - b["min_x"])
-    ny = (y - b["min_y"]) / (b["max_y"] - b["min_y"])
-    print(f"  {NAME} is rank {rank:,} in {slug}, at ({nx:.4f}, {ny:.4f}) in the sample frame")
-    return {"dataset": slug, "rank": int(rank), "x": round(float(nx), 5), "y": round(float(ny), 5)}
+    frame = json.loads((OUT.parent / f"{slug}-sample.json").read_text())["frame"]
+    x, y = (round(float(v), 5) for v in in_frame(xy[hit[:1]], frame)[0])
+    of, groups = load_groups(slug)
+    group = int(of[rank - 1])
+    print(f"  {NAME} is rank {rank:,} in {slug}, at ({x}, {y}) in the sample frame, in group {group} of {groups[group]['size']:,}")
+    return {"dataset": slug, "rank": int(rank), "x": x, "y": y, "group": group, "group_size": groups[group]["size"]}
 
 
 def main() -> None:

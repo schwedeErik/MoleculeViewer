@@ -174,8 +174,8 @@ function AppScreens({ onOpenExplainer }: { onOpenExplainer: () => void }) {
             <span className="start-tour-eyebrow">Scroll-through tour</span>
             <span className="start-tour-title">How this works</span>
             <span className="start-tour-body">
-              Follow aspirin from a 3D molecule to its embedding, through chemical space, onto the
-              map of nine million.
+              Follow aspirin from a 3D molecule to its embedding, onto the map of nine million and
+              into the group of molecules like it.
             </span>
           </span>
           <span className="start-tour-arrow" aria-hidden>
@@ -187,10 +187,14 @@ function AppScreens({ onOpenExplainer }: { onOpenExplainer: () => void }) {
             <strong>Hover</strong> a point to see its structure
           </li>
           <li>
-            <strong>Click</strong> a point for its SMILES, id and rank
+            <strong>Click</strong> a point for its SMILES and id
           </li>
           <li>
             <strong>Scroll</strong> to zoom, <strong>drag</strong> to pan
+          </li>
+          <li>
+            <strong>Group</strong> what you see, then <strong>arrange</strong> it to bring similar
+            molecules together
           </li>
         </ul>
       </section>
