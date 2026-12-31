@@ -10,6 +10,7 @@ import {
 } from './deepscatterLod';
 import { installDeepscatterBigIntFix } from './deepscatterBigIntFix';
 import { isViewMoving, resizePlot } from './deepscatterResize';
+import { drawLessWhile } from './drawLess';
 import { SmilesStructure } from './SmilesStructure';
 import { compactTileProxy, groupNames } from './compactTiles';
 import { loadSmilesStore, type SmilesStore } from './smilesStore';
@@ -26,7 +27,7 @@ import type { DatasetInfo } from './types';
 import { Dock } from './untangle/Dock';
 import { GroupsPanel, summaryOf } from './untangle/GroupsPanel';
 import { loadOverview, overviewColors, type Overview } from './untangle/overview';
-import { LIMITS, useUntangle } from './untangle/useUntangle';
+import { LIMITS, mostOn, useUntangle } from './untangle/useUntangle';
 import { loadNeighbourStore } from './untangle/neighbourStore';
 import { readMapView } from './untangle/overlay';
 import { loadVectorStore, type Bounds } from './untangle/vectorStore';
@@ -382,8 +383,13 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   const autoTimerRef = useRef<number | null>(null);
   /** Set once Deepscatter runs: reacts to the point under the cursor. */
   const pointUnderCursorRef = useRef<((point: Record<string, unknown> | undefined) => void) | null>(null);
-  /** Most dots that are grouped at once, and whether the map shows exactly so many instead of what Detail says. */
-  const [groupLimit, setGroupLimit] = useState(LIMITS[0]);
+  /** Whether molecules are being compared, grouped or arranged. */
+  const computingRef = useRef(false);
+  /** Most dots that are grouped at once: what the user chose, unless this map allows fewer. */
+  const [wantedLimit, setWantedLimit] = useState(LIMITS[0]);
+  const [mostLimit, setMostLimit] = useState(() => mostOn(null));
+  const groupLimit = Math.min(wantedLimit, mostLimit);
+  /** The map shows exactly so many, instead of what Detail says. */
   const [exact, setExact] = useState(false);
   const maxPoints = exact ? groupLimit : maxPointsForLodLevel(lodLevel);
   const maxPointsRef = useRef(maxPoints);
@@ -412,6 +418,8 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
     diameter: () => pointDiameter(plotRef.current, lastAutoRef.current?.point_size),
     mapColor: (rank) => shownOverview?.groups[shownOverview.groupOf(rank)].color
   });
+  const { phase, result: shownStep, move } = untangle.state;
+  computingRef.current = phase === 'working' || shownStep?.details === 'loading' || move === 'running';
   clickGroupRef.current = (x, y, point) => {
     if (untangle.active.current) untangle.clickAt(x, y);
     else if (shownOverview && point) {
@@ -615,6 +623,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
           setOverview(groups);
           void Promise.all([loadVectorStore(manifestUrl, manifest), loadNeighbourStore(manifestUrl, manifest)]).then(([store, lists]) => {
             if (cancelled || !store) return;
+            setMostLimit(mostOn(lists));
             setUntangleStore(store, lists);
             onUntangleViewChange();
           });
@@ -792,6 +801,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
           }, HOVER_DELAY_MS);
         };
 
+        drawLessWhile(plot, () => computingRef.current);
         plot.on_zoom = () => {
           refreshStatus();
           scheduleAutoDensity();
@@ -1347,7 +1357,8 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
               state={untangle.state}
               inView={inView}
               limit={groupLimit}
-              onLimit={setGroupLimit}
+              most={mostLimit}
+              onLimit={setWantedLimit}
               exact={exact}
               onExact={setExact}
               selection={selection}

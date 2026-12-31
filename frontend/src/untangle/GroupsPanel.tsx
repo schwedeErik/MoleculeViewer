@@ -16,10 +16,13 @@ const count = (n: number, one: string) => `${n.toLocaleString()} ${n === 1 ? one
 /** What the groups on screen consist of. */
 export function summaryOf({ result, path }: UntangleState): string {
   if (!result) return '';
-  const { shown, added, selection, complete, whole, top, details } = result;
+  const { shown, chosen, own, selection, complete, whole, top, details } = result;
   const n = shown.toLocaleString();
   if (details === 'missing') return 'The drawings could not be loaded';
-  if (path.length > 1) return `${n} molecules${added > 0 ? `, ${added.toLocaleString()} added from the map` : ''}`;
+  if (path.length > 1) {
+    const added = shown > own ? ` and ${(shown - own).toLocaleString()} from the map` : '';
+    return `${own < chosen ? `${own.toLocaleString()} of ` : ''}${chosen.toLocaleString()} molecules${added}`;
+  }
   if (selection) return shown < selection.molecules ? `${n} of ${selection.molecules.toLocaleString()} molecules` : `All ${n} molecules`;
   if (whole) return `All ${n} molecules in this view`;
   if (complete) return `${n} dots in this view`;

@@ -7,15 +7,17 @@ import type { Groups } from './groups';
  * earlier colour of a molecule, if it had one.
  */
 export function chooseColors(groups: Pick<Groups, 'of' | 'sizes'>, previous: (i: number) => number | undefined): number[] {
-  const shared = new Map<string, { group: number; color: number; count: number }>();
+  const count = groups.sizes.length;
+  const shared = new Map<number, { group: number; color: number; count: number }>();
   groups.of.forEach((group, i) => {
     const color = previous(i);
     if (color === undefined) return;
-    const pair = shared.get(`${group} ${color}`);
+    const key = color * count + group;
+    const pair = shared.get(key);
     if (pair) pair.count++;
-    else shared.set(`${group} ${color}`, { group, color, count: 1 });
+    else shared.set(key, { group, color, count: 1 });
   });
-  const colors = new Array<number>(groups.sizes.length).fill(-1);
+  const colors = new Array<number>(count).fill(-1);
   const taken = new Set<number>();
   for (const { group, color } of [...shared.values()].sort((a, b) => b.count - a.count)) {
     if (colors[group] >= 0 || taken.has(color)) continue;

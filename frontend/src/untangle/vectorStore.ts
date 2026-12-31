@@ -61,6 +61,11 @@ export type VectorStore = {
   more(at: AtHand, accept: Accept, limit: number, stopped: () => boolean): Promise<Picked & { places: Float32Array }>;
   /** The vectors of known molecules inside ``bounds``, given by their rows in the load order, ascending. */
   vectorsOf(bounds: Bounds, ix: Uint32Array): Promise<Vectors>;
+  /**
+   * The vectors of most of the molecules given by their rows in the load order, ascending, and their places
+   * on the map: the last few can be scattered over most of the files. ``at`` says which ones these are.
+   */
+  vectorsOfMost(ix: Uint32Array, xy: Float32Array): Promise<Vectors & { at: Int32Array }>;
 };
 
 type Index = {
@@ -103,7 +108,7 @@ export const POOL = 20_000;
 
 /** ``gather`` counts the molecules it has seen in this many cells along each side of the map. */
 const CELLS = 256;
-/** It looks for this share of the molecules asked for, and for the rest only while it has read fewer files than this (up to 140 kB each). */
+/** It and ``vectorsOfMost`` look for this share of the molecules asked for, and for the rest only while fewer files than this are read (up to 140 kB each). */
 const MOST = 0.9;
 const CHEAP = 200;
 /** ``more`` reads files in which at least this share of the molecules is expected to be accepted, and when there are no more of them this. */
@@ -172,6 +177,24 @@ function inside(sums: Float64Array, [i0, j0, i1, j1]: Box): number {
   return at(i1, j1) - at(i0, j1) - at(i1, j0) + at(i0, j0);
 }
 
+/** Chrome refuses to load more than about 1,300 files at once, and a million dots need more. */
+const AT_ONCE = 64;
+let loading = 0;
+const waiting: (() => void)[] = [];
+/** Loads when it is its turn. */
+async function inTurn<T>(load: () => Promise<T>): Promise<T> {
+  if (loading >= AT_ONCE) await new Promise<void>((next) => waiting.push(next));
+  else loading++;
+  try {
+    return await load();
+  } finally {
+    // The last one takes this place: those before it may be for a view that the user has left.
+    const next = waiting.pop();
+    if (next) next();
+    else loading--;
+  }
+}
+
 /** Loads files by their number and keeps the ``most`` that were used last. */
 export function keeping<T>(most: number, load: (i: number) => Promise<T>): (i: number) => Promise<T> {
   const cache = new Map<number, Promise<T>>();
@@ -180,7 +203,7 @@ export function keeping<T>(most: number, load: (i: number) => Promise<T>): (i: n
     if (file) {
       cache.delete(i); // re-insert: the map's order is the least-recently-used order
     } else {
-      file = load(i);
+      file = inTurn(() => load(i));
       file.catch(() => cache.delete(i)); // let a later view retry
     }
     cache.set(i, file);
@@ -223,6 +246,38 @@ function createStore(indexUrl: string, index: Index): VectorStore {
     const url = new URL(nodes[i].path, indexUrl).href;
     return decode(await fetchGunzip(url), index, url);
   });
+
+  /**
+   * Which of the molecules, given by their rows in the load order and places on the map, are in which file. A file
+   * has the first rows inside its box, and later ones are in the smaller boxes within, so it is the last file that
+   * has begun by then.
+   */
+  const whereabouts = (ix: Uint32Array, xy: Float32Array): Map<number, number[]> => {
+    const byCell = Array.from({ length: CELLS * CELLS }, () => [] as number[]);
+    for (let i = 0; i < ix.length; i++) byCell[cell(xy[2 * i], 0) * CELLS + cell(xy[2 * i + 1], 1)].push(i);
+    const file = new Int32Array(ix.length).fill(-1);
+    const inOrder = nodes.map(({ first }, f) => ({ first, f })).sort((p, q) => p.first - q.first);
+    for (const { first, f } of inOrder) {
+      if (first > ix[ix.length - 1]) break;
+      const [x0, y0, x1, y1] = nodes[f].box;
+      for (let c = cell(x0, 0); c <= cell(x1, 0); c++) {
+        for (let d = cell(y0, 1); d <= cell(y1, 1); d++) {
+          for (const i of byCell[c * CELLS + d]) {
+            const [x, y] = [xy[2 * i], xy[2 * i + 1]];
+            if (ix[i] >= first && x >= x0 && x <= x1 && y >= y0 && y <= y1) file[i] = f;
+          }
+        }
+      }
+    }
+    const out = new Map<number, number[]>();
+    file.forEach((f, i) => {
+      if (f < 0) return;
+      const some = out.get(f);
+      if (some) some.push(i);
+      else out.set(f, [i]);
+    });
+    return out;
+  };
 
   /** The first ``limit`` of the molecules found, with their vectors. */
   const take = (hits: Hit[], limit: number) => {
@@ -437,6 +492,27 @@ function createStore(indexUrl: string, index: Index): VectorStore {
       }
       if (found < ix.length) throw new Error(`${ix.length - found} of ${ix.length} molecules have no vector`);
       return { dims, vec };
+    },
+
+    async vectorsOfMost(ix, xy) {
+      const wanted = whereabouts(ix, xy);
+      const files = [...wanted.keys()].sort((a, b) => wanted.get(b)!.length - wanted.get(a)!.length);
+      const found: [at: number, rows: Rows, row: number][] = [];
+      const chosen: number[] = [];
+      for (let sum = 0; chosen.length < files.length && (sum < MOST * ix.length || chosen.length < CHEAP); ) {
+        const file = files[chosen.length];
+        chosen.push(file);
+        sum += wanted.get(file)!.length;
+      }
+      const read = await Promise.all(chosen.map(load));
+      read.forEach((rows, f) => {
+        const row = new Map(Array.from(rows.ix, (ix, row) => [ix, row] as const));
+        for (const i of wanted.get(chosen[f])!) if (row.has(ix[i])) found.push([i, rows, row.get(ix[i])!]);
+      });
+      found.sort((p, q) => p[0] - q[0]);
+      const vec = new Int8Array(found.length * dims);
+      found.forEach(([, rows, row], a) => vec.set(rows.vec.subarray(row * dims, (row + 1) * dims), a * dims));
+      return { dims, vec, at: Int32Array.from(found, ([i]) => i) };
     }
   };
 }
