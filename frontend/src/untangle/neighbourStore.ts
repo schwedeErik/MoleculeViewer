@@ -19,6 +19,8 @@ export type Listed = Points & {
 };
 
 export type NeighbourStore = {
+  /** Molecules on the map. */
+  count: number;
   /**
    * The same molecules as from ``VectorStore.collect``. Null for a view that has to be grouped from
    * the vectors: a small one in which few of the listed molecules are on screen, or one for
@@ -119,6 +121,8 @@ function createStore(indexUrl: string, index: Index): NeighbourStore {
   };
 
   return {
+    count,
+
     async collect(b, lastRow, limit) {
       const first = lastRow === null;
       const maxIx = lastRow ?? Infinity;
@@ -191,7 +195,8 @@ function createStore(indexUrl: string, index: Index): NeighbourStore {
           }
         });
         if (n <= QUICK && end < FEW_LISTED * n) return null;
-        return { ...out, links: links.slice(0, end) };
+        // Not a copy: the links of a million molecules take 200 MB.
+        return { ...out, links: links.subarray(0, end) };
       }
     }
   };

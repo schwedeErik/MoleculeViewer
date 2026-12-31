@@ -6,12 +6,25 @@ import type { Groups } from './groups';
 import { BALANCED, type Goals } from './layout';
 import LayoutWorker from './layout.worker?worker';
 import type { CutReply, GroupsReply, MoveReply, PairsReply, SortReply, WorkerReply, WorkerRequest } from './layout.worker';
-import type { NeighbourStore } from './neighbourStore';
+import { MOST_COMPARED } from './neighbours';
+import type { Listed, NeighbourStore } from './neighbourStore';
 import { UntangleOverlay, flyTo, readMapView, viewOf, type OverlayPoints } from './overlay';
 import type { Accept, Bounds, Picked, Points, VectorStore } from './vectorStore';
 
-/** The user's choices for how many molecules are grouped at once at most; a fuller view uses a sample of this size. */
-export const LIMITS = [2_000, 5_000, 10_000, 20_000, 50_000, 100_000, 250_000];
+/**
+ * The most that can be chosen on any map. From prepared lists a million works too (15 to 25 s and 2 GB), but then
+ * the dots cannot be rearranged: raise this to offer it again on the maps that have lists.
+ */
+const MOST_OFFERED = 250_000;
+/** The user's choices for how many molecules are grouped at once at most, all of them round numbers; a fuller view uses a sample of this size. */
+export const LIMITS = [1_000, 10_000, 100_000, 1_000_000]
+  .flatMap((ten) => [10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 25, 28, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 90].map((v) => (v * ten) / 10))
+  .filter((limit) => limit >= 2_000 && limit <= MOST_OFFERED);
+/** Most molecules that can be grouped at once on a map: many can only be grouped from prepared lists. */
+export const mostOn = (lists: NeighbourStore | null) =>
+  LIMITS.find((limit) => limit >= Math.max(MOST_COMPARED, lists?.count ?? 0)) ?? LIMITS[LIMITS.length - 1];
+/** Of more molecules than can be compared, the first ones stand for all: the typical molecules are chosen from this many. */
+const STAND_INS = 50_000;
 /** Fewer molecules than this are not grouped. */
 export const MIN_POINTS = 30;
 /** Vectors of up to this many molecules are fetched before the user asks for them, in views with up to so many dots. */
@@ -62,7 +75,11 @@ type Level = Origin & {
   /** It has their vectors. Null when it had to be ended. */
   worker: Worker | null;
   /** With their places on the map. */
-  points: Points;
+  points: Points | Listed;
+  /** It has the vectors of this many of them, the first ones. */
+  known: number;
+  /** So many of them were already among the dots of the step before. */
+  own: number;
   /** The map has no more molecules of this kind. */
   full: boolean;
   /** Where the dots were when they were grouped, and whether that is on the map. */
@@ -97,8 +114,9 @@ export type UntangleState = {
     shown: number;
     /** Only the molecules of groups the user selected on the map, wherever they are: how many groups and molecules that were. */
     selection: { groups: number; molecules: number } | null;
-    /** Molecules that were not among the dots of the step before. */
-    added: number;
+    /** In a further step: how many molecules were chosen for it, and how many of those shown are from there. The others were added from the map. */
+    chosen: number;
+    own: number;
     /** There are no more molecules of this kind on the map, so a further step cannot add any. */
     full: boolean;
     /** All dots in view were used, not a sample. */
@@ -113,9 +131,10 @@ export type UntangleState = {
     computeMs: number;
     /**
      * Groups from prepared lists are shown before the vectors are there. Until then the typical
-     * molecules, the similar groups and the way to rearrange the dots are missing.
+     * molecules, the similar groups and the way to rearrange the dots are missing. So many dots that
+     * they cannot be compared have a ``sketch``: the typical molecules and similar groups of a sample.
      */
-    details: 'loading' | 'ready' | 'missing';
+    details: 'loading' | 'ready' | 'sketch' | 'missing';
     /** Until they were ready, from the start. */
     detailsMs: number;
   } | null;
@@ -192,6 +211,9 @@ function append<T extends Float32Array | Int8Array | Uint32Array>(one: T, other:
   out.set(other, one.length);
   return out;
 }
+
+/** Only what is in view can be grouped from prepared lists, all else needs the vectors. */
+const allowed = ({ from }: Scope, limit: number) => (from === 'view' ? limit : Math.min(limit, MOST_COMPARED));
 
 /** The step before, if there was one. */
 const parentOf = ({ scope }: Origin) => (scope.from === 'step' ? scope.parent : null);
@@ -347,12 +369,13 @@ export function useUntangle({
   );
 
   const ask = useCallback(
-    <Request extends WorkerRequest & { type: 'groups' | 'pairs' | 'details' | 'cut' | 'sort' }>(
+    <Request extends WorkerRequest & { type: 'groups' | 'pairs' | 'details' | 'outline' | 'cut' | 'sort' }>(
       w: Worker,
       request: Request,
       onProgress?: () => void
     ) => {
-      type Reply = { groups: GroupsReply; details: GroupsReply; pairs: PairsReply; cut: CutReply; sort: SortReply }[Request['type']];
+      type Replies = { groups: GroupsReply; details: GroupsReply; outline: GroupsReply; pairs: PairsReply; cut: CutReply; sort: SortReply };
+      type Reply = Replies[Request['type']];
       return new Promise<Reply>((resolve, reject) => {
         const onMessage = ({ data }: MessageEvent<WorkerReply>) => {
           if (data.id !== request.id) return;
@@ -363,8 +386,8 @@ export function useUntangle({
           else resolve(data as Reply);
         };
         w.addEventListener('message', onMessage);
-        // The vectors of many molecules are large, and only the worker needs them.
-        w.postMessage(request, 'vec' in request ? [request.vec.buffer] : []);
+        // The vectors and pairs of many molecules are large, and only the worker needs them.
+        w.postMessage(request, 'vec' in request ? [request.vec.buffer] : 'pairs' in request ? [request.pairs.buffer] : []);
       });
     },
     []
@@ -388,8 +411,8 @@ export function useUntangle({
           (!from.points.whole && area(view.bounds) < 0.4 * area(from.bounds)) ||
           // The map now draws other dots than were grouped.
           (budget !== from.budget && store.current.estimate(view.bounds) > Math.min(budget, from.budget)));
-      const relimit =
-        from !== null && limitRef.current !== from.limit && (limitRef.current < from.points.n || !from.points.complete);
+      const limit = from ? allowed(from.scope, limitRef.current) : 0;
+      const relimit = from !== null && limit !== from.limit && (limit < from.points.n || !from.points.complete);
       let part: number | null = null;
       if (from && !byView && overlay.current) {
         const places = overlay.current.places();
@@ -444,7 +467,7 @@ export function useUntangle({
   /** Show new groups, with the details that are known. */
   const present = useCallback(
     (
-      made: Pick<Level, 'worker' | 'points' | 'full' | 'home' | 'inPlace'> & Origin,
+      made: Pick<Level, 'worker' | 'points' | 'known' | 'own' | 'full' | 'home' | 'inPlace'> & Origin,
       groups: Omit<Groups, 'typical'> & { typical: number[] | null },
       { neighbours, k }: Pick<GroupsReply, 'neighbours' | 'k'>,
       times: Pick<NonNullable<UntangleState['result']>, 'loadMs' | 'computeMs' | 'details' | 'detailsMs'>
@@ -453,12 +476,11 @@ export function useUntangle({
       const old = current.current;
       /** A step into the level on screen, not other groups in its place. */
       const deeper = old !== null && parentOf(made) === old;
-      /** Earlier group of a molecule. */
-      const before = new Map(old ? Array.from(old.points.rank, (rank, i) => [rank, old.group[i]] as const) : []);
-      const colors = chooseColors(
-        groups,
-        (i) => old?.colors[before.get(points.rank[i]) ?? -1] ?? mapColorRef.current(points.rank[i])
-      );
+      const groupBefore = new Map<number, number>();
+      if (old && old.points !== points) old.points.rank.forEach((rank, i) => groupBefore.set(rank, old.group[i]));
+      /** Earlier group of a molecule, or -1. */
+      const before = (i: number) => (old?.points === points ? old.group[i] : (groupBefore.get(points.rank[i]) ?? -1));
+      const colors = chooseColors(groups, (i) => old?.colors[before(i)] ?? mapColorRef.current(points.rank[i]));
 
       if (deeper) {
         const { result, selected: groupsLeft, move, rounds, shares, course } = stateRef.current;
@@ -469,10 +491,10 @@ export function useUntangle({
       } else {
         // Follow the selected groups: each is now the group that most of its molecules still shown are in.
         const count = selected.current.map(() => new Array<number>(groups.sizes.length).fill(0));
-        points.rank.forEach((rank, i) => {
-          const s = selected.current.indexOf(before.get(rank) ?? -1);
+        for (let i = 0; count.length > 0 && i < points.n; i++) {
+          const s = selected.current.indexOf(before(i));
           if (s >= 0) count[s][groups.of[i]]++;
-        });
+        }
         const now = count.map((of) => {
           const most = Math.max(...of);
           return 2 * most > of.reduce((a, b) => a + b, 0) ? of.indexOf(most) : -1;
@@ -509,7 +531,8 @@ export function useUntangle({
         result: {
           shown: points.n,
           selection: scope.from === 'map' ? { groups: scope.colors.length, molecules: scope.molecules } : null,
-          added: scope.from === 'step' ? points.n - Math.min(points.n, scope.part.length) : 0,
+          chosen: scope.from === 'step' ? scope.part.length : points.n,
+          own: made.own,
           complete: points.complete,
           whole: points.whole,
           top: points.top,
@@ -625,21 +648,36 @@ export function useUntangle({
 
   /** The molecules a step starts with: those of its part, and more like them when the map has some and the limit allows. */
   const gatherStep = useCallback(
-    async (step: Step, vectors: VectorStore, limit: number, id: number): Promise<{ points: Picked; home: Float32Array }> => {
+    async (step: Step, vectors: VectorStore, limit: number, id: number): Promise<{ points: Picked; own: number; home: Float32Array }> => {
       const { parent, part, places } = step;
       if (!parent.worker) throw new Told('What these molecules look like is not known.');
-      const { dims, vec } = await ask(parent.worker, { id, type: 'cut', part, most: limit, places });
-      const own = part.subarray(0, limit);
+      const stopped = () => id !== run.current;
       const { rank, xy } = parent.points;
+      /** The worker has the vectors of only some of them, which can tell all the same what else belongs to the part. */
+      const sketched = 'links' in parent.points && parent.known < parent.points.n ? parent.points : null;
+      const seen = sketched ? part.filter((i) => i < parent.known) : part;
+      const cut =
+        seen.length > 0
+          ? await ask(parent.worker, { id, type: 'cut', part: seen, most: sketched ? 0 : limit, places: places.subarray(0, 2 * parent.known) })
+          : null;
+      let own = part.subarray(0, limit);
+      let { dims, vec } = cut ?? { dims: 0, vec: new Int8Array(0) };
+      if (sketched) {
+        // The last few of them would take most of the time, as they are scattered over many files.
+        const found = await vectors.vectorsOfMost(pick(sketched.ix, 1, own), pick(xy, 2, own));
+        own = found.at.map((a) => own[a]);
+        ({ dims, vec } = found);
+      }
       const points = { n: own.length, dims, vec, rank: pick(rank, 1, own), xy: pick(xy, 2, own), top: false, partly: false };
       const home = pick(places, 2, own);
       const all = part.length <= limit;
-      if (parent.full || part.length >= limit) {
-        return { points: { ...points, complete: all && parent.full, whole: all && parent.full }, home };
+      if (parent.full || part.length >= limit || !cut) {
+        // Without a ``cut`` nothing can be added in later steps either.
+        const full = all && (parent.full || !cut);
+        return { points: { ...points, complete: full, whole: full }, own: own.length, home };
       }
       const wanted = new Uint8Array(parent.points.n);
       for (const i of part) wanted[i] = 1;
-      const stopped = () => id !== run.current;
       const refused = new Map(step.refused);
       for (let up = parent.scope; up.from === 'step'; up = up.parent.scope) up.refused.forEach((at, rank) => refused.set(rank, at));
       const more = await vectors.more({ rank, xy, wanted, refused }, (found) => belong(step, id, found), limit - own.length, stopped);
@@ -651,6 +689,7 @@ export function useUntangle({
           rank: append(points.rank, more.rank),
           xy: append(points.xy, more.xy)
         },
+        own: own.length,
         home: append(home, more.places)
       };
     },
@@ -667,7 +706,7 @@ export function useUntangle({
     interrupt(); // details of the last view may still be on their way
     const { bounds } = at ?? view;
     const maxIx = at ? at.maxIx : exactRef.current ? null : view.maxIx;
-    const from: Origin = { bounds, maxIx, budget: budgetRef.current, limit: limitRef.current, scope };
+    const from: Origin = { bounds, maxIx, budget: budgetRef.current, limit: allowed(scope, limitRef.current), scope };
     const near = scope.from === 'view' ? lists.current : null;
     patch({ phase: 'working', step: near ? 'lists' : 'loading', error: null, ...(scope.from === 'step' && !at && { stale: false }) });
     /** The groups are on screen, and only details are missing. */
@@ -689,8 +728,10 @@ export function useUntangle({
         const loadMs = performance.now() - start;
         patch({ step: 'grouping', working: n });
         const worker = hire();
-        const made = { ...from, worker, points: listed, full: listed.whole, home: xy, inPlace: true };
-        const { of, sizes } = await ask(worker, { id, type: 'pairs', n, pairs });
+        /** Too many to compare: a sample of them has to do. */
+        const known = n > MOST_COMPARED ? STAND_INS : n;
+        const made = { ...from, worker, points: listed, known, own: n, full: listed.whole, home: xy, inPlace: true };
+        const { of, sizes } = await ask(worker, { id, type: 'pairs', n, pairs, xy });
         if (id !== run.current) return;
         pending.current = worker; // it goes on with the details
         const times = { loadMs, computeMs: performance.now() - start - loadMs };
@@ -698,26 +739,31 @@ export function useUntangle({
         present(made, { of, sizes, typical: null, similar: [] }, nothing, { ...times, details: 'loading', detailsMs: 0 });
         shown = true;
         onViewChange();
-        const { dims, vec } = await vectors.vectorsOf(bounds, ix);
+        const { dims, vec } = await vectors.vectorsOf(bounds, ix.subarray(0, known));
         if (id !== run.current) return;
-        const reply = await ask(worker, { id, type: 'details', n, dims, vec, xy, width: bounds.x[1] - bounds.x[0] });
+        const reply =
+          known < n
+            ? await ask(worker, { id, type: 'outline', n: known, dims, vec })
+            : await ask(worker, { id, type: 'details', n, dims, vec, xy, width: bounds.x[1] - bounds.x[0] });
         if (id !== run.current) return;
-        present(made, reply.groups, reply, { ...times, details: 'ready', detailsMs: performance.now() - start });
-        goOn();
+        const details = known < n ? 'sketch' : 'ready';
+        present(made, reply.groups, reply, { ...times, details, detailsMs: performance.now() - start });
+        if (details === 'ready') goOn();
+        else onViewChange();
         return;
       }
       patch({ step: 'loading' });
-      let found: { points: Picked; home: Float32Array };
+      let found: { points: Picked; own: number; home: Float32Array };
       if (scope.from === 'step') {
         found = await gatherStep(scope, vectors, from.limit, id);
       } else {
         const points = await (scope.from === 'map'
           ? vectors.gather(scope.has, scope.molecules, from.limit, () => id !== run.current)
-          : vectors.collect(bounds, maxIx, from.limit));
-        found = { points, home: points.xy };
+          : vectors.collect(bounds, maxIx, Math.min(from.limit, MOST_COMPARED)));
+        found = { points, own: points.n, home: points.xy };
       }
       if (id !== run.current) return;
-      const { points, home } = found;
+      const { points, own, home } = found;
       if (points.n < MIN_POINTS) {
         if (scope.from === 'step') throw new Told('There are too few molecules here for another step.');
         throw new Told(points.partly ? 'Too few dots here have fingerprints yet: zoom out a little.' : 'Too few dots in view to group.');
@@ -740,6 +786,8 @@ export function useUntangle({
           ...from,
           worker,
           points: { n, ...rest },
+          known: n,
+          own,
           // Of selected groups of the map, those that were not found are too far off to look for.
           full: scope.from === 'view' ? points.whole : points.complete,
           home,

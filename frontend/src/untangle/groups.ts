@@ -116,16 +116,16 @@ export function bySize(of: Int32Array): number[] {
 }
 
 /**
- * Groups found from few links can leave out molecules whose neighbours were unknown. Now that all
- * are known, those in a group smaller than a list of neighbours join the group most of them are in.
+ * Groups found from few links can leave out molecules whose neighbours were unknown. Those in a group
+ * of fewer than ``least`` join the group that most of their ``neighbours`` known by now are in.
  */
-export function joinSmall(of: Int32Array, { index, k }: Neighbours) {
+export function joinSmall(of: Int32Array, neighbours: (i: number) => Int32Array, least: number) {
   const size = new Int32Array(of.length);
   for (const g of of) size[g]++;
   const before = of.slice();
   before.forEach((own, i) => {
-    if (size[own] >= k) return;
-    const near = Array.from(index.subarray(i * k, (i + 1) * k), (j) => before[j]).filter((g) => size[g] >= k);
+    if (size[own] >= least) return;
+    const near = Array.from(neighbours(i), (j) => before[j]).filter((g) => size[g] >= least);
     let most = 0;
     for (const g of near) {
       const count = near.filter((h) => h === g).length;
@@ -134,15 +134,72 @@ export function joinSmall(of: Int32Array, { index, k }: Neighbours) {
   });
 }
 
-/** Orders the groups by size and finds what is typical of them, given the group of each molecule. */
-export function describe(of: Int32Array, vec: Int8Array, dims: number): Groups {
+/**
+ * Those still in a group of fewer than ``least`` join the group of the dot closest on the map: all their
+ * similar molecules are out of view. In a view of PubChem with a million dots, 83 of 100 dots are in the
+ * same group as the closest one.
+ */
+export function joinClosest(of: Int32Array, xy: Float32Array, least: number) {
   const n = of.length;
+  const size = new Int32Array(n);
+  for (const g of of) size[g]++;
+  const lone: number[] = [];
+  for (let i = 0; i < n; i++) if (size[of[i]] < least) lone.push(i);
+  if (lone.length === 0 || lone.length === n) return;
+
+  // The other dots, sorted into square cells of a grid, about four in each.
+  const [low, high] = [[Infinity, Infinity], [-Infinity, -Infinity]];
+  for (let i = 0; i < 2 * n; i++) {
+    low[i % 2] = Math.min(low[i % 2], xy[i]);
+    high[i % 2] = Math.max(high[i % 2], xy[i]);
+  }
+  const side = Math.ceil(Math.sqrt(n / 4));
+  const width = Math.max(high[0] - low[0], high[1] - low[1]) / side || 1;
+  const cell = (i: number, axis: 0 | 1) => Math.min(side - 1, Math.floor((xy[2 * i + axis] - low[axis]) / width));
+  const first = new Int32Array(side * side + 1);
+  const others = new Int32Array(n - lone.length);
+  for (let i = 0; i < n; i++) if (size[of[i]] >= least) first[cell(i, 1) * side + cell(i, 0) + 1]++;
+  for (let c = 0; c < side * side; c++) first[c + 1] += first[c];
+  const next = first.slice();
+  for (let i = 0; i < n; i++) if (size[of[i]] >= least) others[next[cell(i, 1) * side + cell(i, 0)]++] = i;
+
+  for (const i of lone) {
+    const [cx, cy] = [cell(i, 0), cell(i, 1)];
+    let best = Infinity;
+    let group = of[i];
+    // Ring after ring around its cell, until no closer one can follow.
+    for (let r = 0; r < side && best > ((r - 1) * width) ** 2; r++) {
+      for (let y = Math.max(0, cy - r); y <= Math.min(side - 1, cy + r); y++) {
+        const step = Math.abs(y - cy) === r ? 1 : 2 * r;
+        for (let x = cx - r; x <= cx + r; x += step) {
+          if (x < 0 || x >= side) continue;
+          for (let e = first[y * side + x]; e < first[y * side + x + 1]; e++) {
+            const j = others[e];
+            const d = (xy[2 * i] - xy[2 * j]) ** 2 + (xy[2 * i + 1] - xy[2 * j + 1]) ** 2;
+            if (d < best) [best, group] = [d, of[j]];
+          }
+        }
+      }
+    }
+    of[i] = group;
+  }
+}
+
+/**
+ * Orders the groups by size and finds what is typical of them, given the group of each molecule. When
+ * ``vec`` has only the first of the molecules, these stand for all. A group with none of them has its
+ * first molecule as the typical one, and no similar groups.
+ */
+export function describe(of: Int32Array, vec: Int8Array, dims: number): Groups {
+  const n = vec.length / dims;
   const sizes = bySize(of);
   const count = sizes.length;
+  const known = new Int32Array(count);
+  for (let i = 0; i < n; i++) known[of[i]]++;
   // The member closest to its group's average vector stands for the group.
   const mean = new Float64Array(count * dims);
   for (let i = 0; i < n; i++) {
-    const members = sizes[of[i]];
+    const members = known[of[i]];
     for (let d = 0; d < dims; d++) mean[of[i] * dims + d] += vec[i * dims + d] / members;
   }
   const typical = new Array<number>(count).fill(-1);
@@ -156,6 +213,7 @@ export function describe(of: Int32Array, vec: Int8Array, dims: number): Groups {
       typical[g] = i;
     }
   }
+  for (let i = n; i < of.length; i++) if (typical[of[i]] < 0) typical[of[i]] = i;
 
   // Groups are similar when their average vectors are close. On 24 views this
   // agreed better with the full embeddings than counting links between groups.
@@ -165,8 +223,9 @@ export function describe(of: Int32Array, vec: Int8Array, dims: number): Groups {
     return s;
   };
   const all = Array.from(sizes.keys());
+  const some = all.filter((g) => known[g] > 0);
   const similar = all.map((g) =>
-    all
+    (known[g] > 0 ? some : [])
       .filter((h) => h !== g)
       .map((h) => ({ h, s: apart(g, h) }))
       .sort((a, b) => a.s - b.s)

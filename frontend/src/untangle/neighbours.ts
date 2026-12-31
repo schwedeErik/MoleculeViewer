@@ -19,6 +19,8 @@ import { DISTANCE_WASM } from './distance.wasm';
 export const K = 15;
 /** Up to this many molecules all pairs are compared. */
 export const EXACT = 4000;
+/** With more molecules than this their vectors are not all fetched and compared: for so many the page takes 3 GB of memory already. */
+export const MOST_COMPARED = 250_000;
 /** More trees or rounds find more of the true neighbours; these find about 93 %. A team has at most as many members as there are trees. */
 const TREES = 12;
 const ROUNDS = 3;

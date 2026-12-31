@@ -1,11 +1,11 @@
 /** Finds the groups, and rearranges on request, off the main thread so the map stays responsive. */
-import { bySize, describe, findGroups, groupPairs, joinSmall, type Groups } from './groups';
+import { bySize, describe, findGroups, groupPairs, joinClosest, joinSmall, type Groups } from './groups';
 import { GpuArranger } from './gpuArranger';
 import { GpuGroups, mutualLinks } from './gpuGroups';
 import { GpuSearch } from './gpuNeighbours';
 import { cutOut } from './cut';
 import { Arranger, BALANCED, moved, neighboursShown, overallShown, pullsFor, type Goals, type Layout, type Stopped } from './layout';
-import { EXACT, alone, linksOf, nearest, type Answer, type Links, type Neighbours, type Team } from './neighbours';
+import { EXACT, K, MOST_COMPARED, alone, linksOf, nearest, type Answer, type Links, type Neighbours, type Team } from './neighbours';
 import type { HelperReply, HelperRequest } from './neighbours.worker';
 
 /** Time per round at least, so that every round can be seen. */
@@ -29,16 +29,21 @@ export type WorkerRequest =
   /** One of these four at a time: end the worker to start another one before the answer. */
   | ({ id: number; type: 'groups' } & View)
   /**
-   * A step into a part of the molecules of the last ``groups`` or ``details`` request, given by their numbers there,
+   * A step into a part of the molecules of the last ``groups``, ``details`` or ``outline`` request, given by their numbers there,
    * while all of them are drawn at ``places``; answered with the vectors of the first ``most`` of the part.
    */
   | { id: number; type: 'cut'; part: Int32Array; most: number; places: Float32Array }
   /** Which further molecules belong to the part of the last ``cut`` request? */
   | { id: number; type: 'sort'; n: number; vec: Int8Array }
   /** Only the groups, by pairs of similar molecules that are known already, two and two, each pair once. */
-  | { id: number; type: 'pairs'; n: number; pairs: Int32Array }
+  | { id: number; type: 'pairs'; n: number; pairs: Int32Array; xy: Float32Array }
   /** The rest for the groups of the last ``pairs`` request; answered like ``groups``. */
   | ({ id: number; type: 'details' } & View)
+  /**
+   * The same for more molecules than can be compared, by the first ``n`` of them, which stand for all: only
+   * the typical molecules and the similar groups. After that these ``n`` can be ``cut``, but not moved.
+   */
+  | { id: number; type: 'outline'; n: number; dims: number; vec: Int8Array }
   /** Rearrange the molecules of the last ``groups`` or ``details`` request, from their places in it or from where it was stopped. */
   | { id: number; type: 'move'; from: Stopped | null; goals: Goals }
   /** Change the goals of the running layout. */
@@ -105,8 +110,8 @@ let last: {
   arranger: Layout | null;
   goals: Goals;
 } | null = null;
-/** The last ``pairs`` request, until its details are known. */
-let grouped: { pairs: Int32Array; of: Int32Array } | null = null;
+/** The last ``pairs`` request, until its details are known. The pairs of too many molecules are not kept. */
+let grouped: { pairs: Int32Array | null; of: Int32Array } | null = null;
 let timer = 0;
 /** Round in which the layout stops by itself. */
 let end = 0;
@@ -244,12 +249,19 @@ async function answer(request: WorkerRequest) {
   }
   self.clearTimeout(timer);
   if (request.type === 'pairs') {
-    const { n, pairs } = request;
+    const { n, pairs, xy } = request;
     last?.arranger?.destroy();
     last = null;
-    const of = (await onCard(n, () => linksOf(pairs, n))) ?? groupPairs(pairs, n);
+    const many = n > MOST_COMPARED;
+    const links = linksOf(pairs, n);
+    const of = (await onCard(n, () => links)) ?? groupPairs(pairs, n);
+    // Of so many no more neighbours will be known.
+    if (many) {
+      joinSmall(of, (i) => links.to.subarray(links.first[i], links.first[i + 1]), K);
+      joinClosest(of, xy, K);
+    }
     const sizes = bySize(of);
-    grouped = { pairs, of };
+    grouped = { pairs: many ? null : pairs, of };
     send({ id, type: 'pairs', of, sizes });
   } else if (request.type === 'groups' || request.type === 'details') {
     const { n, dims, vec, xy, width } = request;
@@ -280,13 +292,24 @@ async function answer(request: WorkerRequest) {
     last = { n, dims, vec, start, shown, home: xy, before: null, sort: null, arranger: null, goals: BALANCED };
     let groups: Groups;
     if (known) {
-      joinSmall(known.of, neighbours);
+      const { index, k } = neighbours;
+      joinSmall(known.of, (i) => index.subarray(i * k, (i + 1) * k), k);
       groups = describe(known.of, vec, dims);
     } else {
       const of = await onCard(n, () => mutualLinks(neighbours));
       groups = of ? describe(of, vec, dims) : findGroups(neighbours, vec, dims);
     }
     send({ id, type: 'groups', groups, neighbours: neighbours.index, k: neighbours.k });
+  } else if (request.type === 'outline') {
+    if (!grouped) throw new Error('these molecules were not grouped yet');
+    const { n, dims, vec } = request;
+    const groups = describe(grouped.of, vec, dims);
+    grouped = null;
+    const never = () => {
+      throw new Error('too many dots to rearrange');
+    };
+    last = { n, dims, vec, start: never, shown: never, home: new Float32Array(0), before: null, sort: null, arranger: null, goals: BALANCED };
+    send({ id, type: 'groups', groups, neighbours: new Int32Array(0), k: 0 });
   } else if (request.type === 'cancel' || request.type === 'rest') {
     // Gives the memory of the graphics card back.
     last?.arranger?.destroy();

@@ -2,6 +2,7 @@ import type { CSSProperties, ReactNode, RefObject } from 'react';
 import { PlayIcon, Popover, SelectedIcon, Slider, StopIcon, Switch, ViewIcon } from '../ui';
 import { BalancePad } from './BalancePad';
 import { BALANCED, type Goals } from './layout';
+import { MOST_COMPARED } from './neighbours';
 import { LIMITS, MIN_POINTS, MIN_START, type UntangleState } from './useUntangle';
 
 const percent = (v: number) => `${Math.round(v * 100)}%`;
@@ -45,6 +46,51 @@ function StepButton({
   );
 }
 
+/** How many dots to group at once, in round numbers up to the ``most`` that this map allows. */
+function DotsSlider({
+  limit,
+  most,
+  onLimit,
+  exact,
+  onExact
+}: {
+  limit: number;
+  most: number;
+  onLimit: (limit: number) => void;
+  exact: boolean;
+  /** Null in the further steps, where it does not matter how many dots the map shows. */
+  onExact: ((exact: boolean) => void) | null;
+}) {
+  const name = 'Dots to group at once';
+  return (
+    <div className="dots-choice">
+      <label title="How many dots to group at once. More dots show more of the map and take longer.">
+        <span>
+          {onExact && exact ? 'Exactly' : 'At most'} <output>{limit.toLocaleString()}</output> dots
+        </span>
+        <Slider
+          min={0}
+          max={LIMITS.indexOf(most)}
+          step={1}
+          value={LIMITS.indexOf(limit)}
+          aria-label={name}
+          aria-valuetext={`${limit.toLocaleString()} dots`}
+          onChange={(e) => onLimit(LIMITS[Number(e.target.value)])}
+        />
+      </label>
+      {onExact && (
+        <Switch
+          checked={exact}
+          onChange={onExact}
+          title={`The map shows exactly ${limit.toLocaleString()} dots in every view, if there are so many, and all of them are grouped. Moving the Detail slider ends this.`}
+        >
+          Exact
+        </Switch>
+      )}
+    </div>
+  );
+}
+
 /** How the share of similar molecules side by side has grown with the rounds: when it is flat, more rounds hardly help. */
 function Course({ course }: { course: UntangleState['course'] }) {
   const [width, height] = [84, 30];
@@ -69,6 +115,7 @@ export function Dock({
   state,
   inView,
   limit,
+  most,
   onLimit,
   exact,
   onExact,
@@ -89,8 +136,9 @@ export function Dock({
   state: UntangleState;
   /** Dots drawn in the view; null when not known yet. */
   inView: number | null;
-  /** Most dots to group at once. */
+  /** Most dots to group at once, and the most that can be chosen on this map. */
   limit: number;
+  most: number;
   onLimit: (limit: number) => void;
   /** The map draws exactly ``limit`` dots in the view, if it has so many there. */
   exact: boolean;
@@ -121,24 +169,26 @@ export function Dock({
   if (!available) return null;
   const on = phase === 'on';
   const idle = on || phase === 'off';
-  const ready = !on || result?.details === 'ready';
+  const ready = !on || result?.details === 'ready' || result?.details === 'sketch';
   /** The dots of the first groups, at their places on the map. */
   const onMap = path.length === 1 && path[0].colors.length === 0 && move === 'off';
   /** The map may have more molecules like those shown. */
   const fill = on && result !== null && !result.full;
-  const most = limit.toLocaleString();
+  /** More cannot be rearranged, nor grouped in any other way than as a view of the map. */
+  const few = Math.min(limit, MOST_COMPARED);
+  const many = (phase === 'working' ? working : on ? (result?.shown ?? 0) : Math.min(limit, inView ?? limit)) > MOST_COMPARED;
 
   /** What a step from so many dots would do, and whether there are enough. */
   const from = (dots: number): [string, boolean] => {
     if (dots < (fill ? MIN_START : MIN_POINTS)) return ['too few dots', false];
     if (!ready) return ['still loading', false];
     const n = dots.toLocaleString();
-    if (dots > limit) return [`${most} of ${n} dots`, true];
-    return [fill && dots < limit ? `${n} dots, filled to ${most}` : `${n} dots`, true];
+    if (dots > few) return [`${few.toLocaleString()} of ${n} dots`, true];
+    return [fill && dots < few ? `${n} dots, filled to ${few.toLocaleString()}` : `${n} dots`, true];
   };
   const mapView = !on || (onMap && (stale || relimit));
   const [viewSub, canView] = mapView
-    ? [inView === null ? 'dots on screen' : inView > limit ? `${most} of ${about(inView)} dots` : `${about(inView)} dots`, true]
+    ? [inView === null ? 'dots on screen' : inView > limit ? `${limit.toLocaleString()} of ${about(inView)} dots` : `${about(inView)} dots`, true]
     : part !== null
       ? from(part)
       : ['zoom in to go deeper', false];
@@ -153,7 +203,7 @@ export function Dock({
   ][stage];
   const moving = move === 'running' || move === 'settling';
   /** The row for arranging is there from the start of a step, so that the dots can be shown beside it. */
-  const arranging = arrange && (phase === 'working' || path.length > 0) && result?.details !== 'missing';
+  const arranging = arrange && !many && (phase === 'working' || path.length > 0) && result?.details !== 'missing';
 
   return (
     <div data-ds-ui className="float-panel dock" role="group" aria-label="Group and arrange">
@@ -286,54 +336,23 @@ export function Dock({
             />
           </div>
         )}
-        <Popover
-          name="Number of dots"
-          title="How many dots to group at once"
-          label={
-            <span className="two-lines">
-              <span>{most} dots</span>
-              <small>at most</small>
-            </span>
-          }
-        >
-          <div className="popover-head">
-            <h3>Dots to group at once</h3>
-            <output>{most}</output>
-          </div>
-          <Slider
-            min={0}
-            max={LIMITS.length - 1}
-            step={1}
-            value={LIMITS.indexOf(limit)}
-            aria-label="Dots to group at once"
-            aria-valuetext={`${most} dots`}
-            onChange={(e) => onLimit(LIMITS[Number(e.target.value)])}
-          />
-          <div className="range-ends" aria-hidden>
-            <span>{LIMITS[0].toLocaleString()}</span>
-            <span>{LIMITS[LIMITS.length - 1].toLocaleString()}</span>
-          </div>
-          <p>More dots show more of the map and take longer: 250,000 can take a minute.</p>
-          {path.length === 0 && (
-            <Switch checked={exact} onChange={onExact} title="Moving the Detail slider ends this">
-              Show exactly {most} dots in every view
-            </Switch>
-          )}
-        </Popover>
+        <DotsSlider limit={limit} most={most} onLimit={onLimit} exact={exact} onExact={path.length === 0 || onMap ? onExact : null} />
         {on && relimit && !onMap && (
           <button type="button" className="btn" onClick={onRegroup} title="Does this step again with the new number of dots">
             Regroup
           </button>
         )}
         <Switch
-          checked={arrange}
+          checked={arrange && !many}
           onChange={onArrange}
-          disabled={!idle || result?.details === 'missing'}
-          sub="similar dots move together"
+          disabled={!idle || many || result?.details === 'missing'}
+          sub={many ? `up to ${MOST_COMPARED.toLocaleString()} dots` : 'similar dots together'}
           title={
-            arrange
-              ? 'Every step is rearranged. Switch off to put the dots back to where they were'
-              : 'Off: the dots stay where they are and only change colour'
+            many
+              ? 'So many dots can be grouped, but not moved: that needs all details of every molecule'
+              : arrange
+                ? 'Every step is rearranged. Switch off to put the dots back to where they were'
+                : 'Off: the dots stay where they are and only change colour'
           }
         >
           Arrange
