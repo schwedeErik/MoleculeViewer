@@ -11,4 +11,4 @@
 set -euo pipefail
 source benchmark/slurm/env.sh
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1   # one process per core instead
-python -m scripts.build_vector_tiles "$MAP" --cap "${CAP:-1000}" --workers "$SLURM_CPUS_PER_TASK"
+python -m scripts.build_vector_tiles "$MAP" --cap "${CAP:-500}" --workers "$SLURM_CPUS_PER_TASK"

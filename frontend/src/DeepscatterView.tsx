@@ -25,6 +25,7 @@ import type { DatasetInfo } from './types';
 import { GroupsPanel, UntanglePanel } from './untangle/UntanglePanel';
 import { loadOverview, overviewColors, type Overview } from './untangle/overview';
 import { LIMITS, useUntangle } from './untangle/useUntangle';
+import { loadNeighbourStore } from './untangle/neighbourStore';
 import { loadVectorStore } from './untangle/vectorStore';
 
 export type DeepscatterViewProps = {
@@ -550,9 +551,9 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
           ]);
           if (cancelled) return;
           setOverview(groups);
-          void loadVectorStore(manifestUrl, manifest).then((store) => {
+          void Promise.all([loadVectorStore(manifestUrl, manifest), loadNeighbourStore(manifestUrl, manifest)]).then(([store, lists]) => {
             if (cancelled || !store) return;
-            setUntangleStore(store);
+            setUntangleStore(store, lists);
             onUntangleViewChange();
           });
           if (manifest.bounds) {
@@ -1241,6 +1242,7 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
           <GroupsPanel
             groups={untangle.state.result.groups}
             pinned={untangle.state.pinned}
+            loading={untangle.state.result.details === 'loading'}
             lookupSmiles={lookupSmiles}
             onFocus={untangle.focusGroup}
             onPin={untangle.pinGroup}

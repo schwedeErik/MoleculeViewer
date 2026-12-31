@@ -90,6 +90,7 @@ export function UntanglePanel({
   if (!available) return null;
   const on = phase === 'on';
   const again = on && stale;
+  const ready = result?.details === 'ready';
 
   let text = overview
     ? 'Finer groups, from the dots in view only'
@@ -97,7 +98,8 @@ export function UntanglePanel({
   if (error) text = error;
   else if (on && move !== 'off') text = `Round ${rounds}`;
   else if (phase === 'working') {
-    if (step === 'loading') text = 'Loading what the molecules look like…';
+    if (step === 'lists') text = 'Loading which molecules are similar…';
+    else if (step === 'loading') text = 'Loading what the molecules look like…';
     else if (step === 'comparing') text = `Comparing ${working.toLocaleString()} molecules…`;
     else text = `Sorting ${working.toLocaleString()} molecules into groups…`;
   } else if (on && result && !again) {
@@ -106,6 +108,8 @@ export function UntanglePanel({
     else if (!result.complete) text = `Random ${shown} of the dots in view`;
     else if (result.whole) text = '';
     else text = exact ? `All ${shown} dots in view` : `The ${shown} dots in view; more appear with more Detail`;
+    if (result.details === 'loading') text = `${shown} dots in view; still loading what the molecules look like…`;
+    else if (result.details === 'missing') text = 'What the molecules look like could not be loaded, so only the groups are shown';
   } else if (inView !== null && inView > limit) {
     text = `Groups ${limit.toLocaleString()} of the ${about(inView)} dots in view`;
   }
@@ -153,9 +157,13 @@ export function UntanglePanel({
           <button type="button" className="btn" onClick={onRestore} title="Escape">
             Back to map
           </button>
-          <label className="untangle-move" title="Off: every dot stays at its place on the map">
+          <label
+            className="untangle-move"
+            title={ready ? 'Off: every dot stays at its place on the map' : 'Possible as soon as the molecules are loaded'}
+          >
             <input
               type="checkbox"
+              disabled={!ready}
               checked={move !== 'off'}
               onChange={(e) => (e.target.checked ? onMove('map') : onBack())}
             />
@@ -192,7 +200,12 @@ export function UntanglePanel({
       <span
         role="status"
         aria-live={move === 'running' ? 'off' : 'polite'}
-        title={result ? `Loaded in ${Math.round(result.loadMs)} ms, computed in ${Math.round(result.computeMs)} ms` : undefined}
+        title={
+          result
+            ? `Loaded in ${Math.round(result.loadMs)} ms, computed in ${Math.round(result.computeMs)} ms` +
+              (ready ? `, all details after ${Math.round(result.detailsMs)} ms` : '')
+            : undefined
+        }
       >
         {text}
       </span>
@@ -232,6 +245,7 @@ function GroupCard({
   label,
   color,
   pinned,
+  loading,
   lookupSmiles,
   onPoint,
   onLeave,
@@ -241,6 +255,8 @@ function GroupCard({
   label: string;
   color: string;
   pinned: boolean;
+  /** Its typical molecule is not known yet. */
+  loading: boolean;
   lookupSmiles: (rank: number) => Promise<string | null>;
   onPoint: (e: MouseEvent) => void;
   onLeave: () => void;
@@ -250,6 +266,7 @@ function GroupCard({
   useEffect(() => {
     let cancelled = false;
     setSmiles(null);
+    if (group.rank === null) return;
     void lookupSmiles(group.rank).then((found) => {
       if (!cancelled) setSmiles(found);
     });
@@ -272,7 +289,7 @@ function GroupCard({
       {smiles ? (
         <SmilesStructure smiles={smiles} width={126} height={84} alt={`Typical molecule of ${label}`} />
       ) : (
-        <div style={{ height: 84 }} />
+        <div className="group-card-empty">{loading && 'Loading…'}</div>
       )}
       <span className="group-card-label">
         <span className="group-swatch" />
@@ -291,6 +308,7 @@ export function GroupsPanel({
   pinned,
   overview,
   apart = false,
+  loading = false,
   lookupSmiles,
   onFocus,
   onPin
@@ -303,6 +321,8 @@ export function GroupsPanel({
   overview?: ReactNode;
   /** The layout pulls the groups apart (see Overview.apart). */
   apart?: boolean;
+  /** The typical molecules are still on their way. */
+  loading?: boolean;
   lookupSmiles: (rank: number) => Promise<string | null>;
   /** Group to make stand out while the pointer is on its card, or -1. */
   onFocus: (group: number) => void;
@@ -330,6 +350,7 @@ export function GroupsPanel({
       label={`Group ${g + 1}`}
       color={groupColor(theme, groups[g].color)}
       pinned={pinned === g}
+      loading={loading}
       lookupSmiles={lookupSmiles}
       onPoint={(e) => point(g, e)}
       onLeave={() => onFocus(-1)}

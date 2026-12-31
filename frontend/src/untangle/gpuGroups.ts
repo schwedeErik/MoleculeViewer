@@ -11,7 +11,7 @@
 import Random from 'java-random';
 import { Clustering, LeidenAlgorithm, Network } from 'networkanalysis-ts';
 import { EVERYWHERE, fence, finished, openGpu, programs, texture } from './gpu';
-import type { Neighbours } from './neighbours';
+import type { Links, Neighbours } from './neighbours';
 
 /** Passes at most before and after the groups are grouped. More before leave less work for the processor, but slightly worse groups. */
 const FIRST = 24;
@@ -122,11 +122,8 @@ void main() {
   o = vec4(g, texelFetch(u_sums, at(int(g)), 0).x, 0, 0);
 }`;
 
-/** ``first`` is the first link of each molecule, ``to`` where the links lead. */
-type Graph = { n: number; first: Int32Array; to: Int32Array };
-
 /** Each molecule linked to its ``k`` nearest ones and to those that have it as one, every pair once. */
-function graphOf({ index, k }: Neighbours): Graph {
+export function mutualLinks({ index, k }: Neighbours): Links {
   const n = index.length / k;
   const mutual = new Uint8Array(n * k);
   const first = new Int32Array(n + 1);
@@ -145,7 +142,7 @@ function graphOf({ index, k }: Neighbours): Graph {
   const to = new Int32Array(first[n]);
   for (let i = 0; i < n; i++) for (let a = 0; a < k; a++) to[next[i]++] = index[i * k + a];
   for (let i = 0, e = 0; i < n; i++) for (let a = 0; a < k; a++, e++) if (!mutual[e]) to[next[index[e]]++] = i;
-  return { n, first, to };
+  return { first, to };
 }
 
 /** Numbers the groups from 0 without gaps; returns how many there are. */
@@ -161,7 +158,8 @@ function renumber(groups: Int32Array): number {
 }
 
 /** Groups the groups with Leiden. */
-function groupGroups({ n, first, to }: Graph, groups: Int32Array) {
+function groupGroups({ first, to }: Links, groups: Int32Array) {
+  const n = groups.length;
   const count = renumber(groups);
   const start = new Int32Array(count + 1);
   for (let i = 0; i < n; i++) start[groups[i] + 1]++;
@@ -206,7 +204,8 @@ function groupGroups({ n, first, to }: Graph, groups: Int32Array) {
  * Makes every group connected, which moving many at once does not promise: a piece without a link to
  * the rest of its group joins the group it has most links to.
  */
-function mend({ n, first, to }: Graph, groups: Int32Array) {
+function mend({ first, to }: Links, groups: Int32Array) {
+  const n = groups.length;
   const piece = new Int32Array(n).fill(-1);
   const members = new Int32Array(n);
   const start = [0];
@@ -266,10 +265,9 @@ export class GpuGroups {
   }
 
   /** The group of each molecule, for one request at a time. Throws when the graphics card fails. */
-  async find(neighbours: Neighbours): Promise<Int32Array> {
+  async find(graph: Links): Promise<Int32Array> {
     const { gl } = this;
-    const graph = graphOf(neighbours);
-    const { n } = graph;
+    const n = graph.first.length - 1;
     const height = Math.ceil(n / WIDTH);
     const { rows, links } = pack(graph, height);
     const integers = { type: gl.INT };
@@ -352,7 +350,8 @@ export class GpuGroups {
 }
 
 /** The links for the graphics card, four per texel: where those of each molecule start and how many there are, and the links. */
-function pack({ n, first, to }: Graph, height: number): { rows: Int32Array; links: Int32Array } {
+function pack({ first, to }: Links, height: number): { rows: Int32Array; links: Int32Array } {
+  const n = first.length - 1;
   const rows = new Int32Array(2 * WIDTH * height);
   let texels = 0;
   for (let i = 0; i < n; i++) {

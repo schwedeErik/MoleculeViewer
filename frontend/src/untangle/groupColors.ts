@@ -6,7 +6,7 @@ import type { Groups } from './groups';
  * get the first free colours, largest group first. ``previous`` gives the
  * earlier colour of a molecule, if it had one.
  */
-export function chooseColors(groups: Groups, previous: (i: number) => number | undefined): number[] {
+export function chooseColors(groups: Pick<Groups, 'of' | 'sizes'>, previous: (i: number) => number | undefined): number[] {
   const shared = new Map<string, { group: number; color: number; count: number }>();
   groups.of.forEach((group, i) => {
     const color = previous(i);

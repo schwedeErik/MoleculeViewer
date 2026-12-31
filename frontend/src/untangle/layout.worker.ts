@@ -1,10 +1,10 @@
 /** Finds the groups, and rearranges on request, off the main thread so the map stays responsive. */
-import { describe, findGroups, type Groups } from './groups';
+import { bySize, describe, findGroups, groupPairs, joinSmall, type Groups } from './groups';
 import { GpuArranger } from './gpuArranger';
-import { GpuGroups } from './gpuGroups';
+import { GpuGroups, mutualLinks } from './gpuGroups';
 import { GpuSearch } from './gpuNeighbours';
 import { Arranger, BALANCED, moved, neighboursShown, overallShown, pullsFor, type Goals, type Layout } from './layout';
-import { EXACT, alone, nearest, type Answer, type Neighbours, type Team } from './neighbours';
+import { EXACT, alone, linksOf, nearest, type Answer, type Links, type Neighbours, type Team } from './neighbours';
 import type { HelperReply, HelperRequest } from './neighbours.worker';
 
 /** Time per round at least, so that every round can be seen. */
@@ -19,10 +19,17 @@ const HELPERS = Math.min(6, Math.max(1, (navigator.hardwareConcurrency || 4) - 2
 /** Fewer molecules than this are not worth their while. */
 const WORTH_HELP = 1000;
 
+/** All that is known of the molecules in a view. */
+type View = { n: number; dims: number; vec: Int8Array; xy: Float32Array; /** Of the view, in map units. */ width: number };
+
 export type WorkerRequest =
-  /** One at a time: end the worker to start another one before the answer. */
-  | { id: number; type: 'groups'; n: number; dims: number; vec: Int8Array; xy: Float32Array; /** Of the view, in map units. */ width: number }
-  /** Rearrange the molecules of the last ``groups`` request, from the map or from where it was stopped. */
+  /** One of these three at a time: end the worker to start another one before the answer. */
+  | ({ id: number; type: 'groups' } & View)
+  /** Only the groups, by pairs of similar molecules that are known already, two and two, each pair once. */
+  | { id: number; type: 'pairs'; n: number; pairs: Int32Array }
+  /** The rest for the groups of the last ``pairs`` request; answered like ``groups``. */
+  | ({ id: number; type: 'details' } & View)
+  /** Rearrange the molecules of the last ``groups`` or ``details`` request, from the map or from where it was stopped. */
   | { id: number; type: 'move'; from: 'map' | 'here'; goals: Goals }
   /** Change the goals of the running layout. */
   | { id: number; type: 'weigh'; goals: Goals }
@@ -45,6 +52,13 @@ export type GroupsReply = {
   neighbours: Int32Array;
   k: number;
 };
+export type PairsReply = {
+  id: number;
+  type: 'pairs';
+  /** Group of each molecule; 0 is the largest group. */
+  of: Int32Array;
+  sizes: number[];
+};
 /** Sent after every round, and once more when the dots have settled. */
 export type MoveReply = {
   id: number;
@@ -57,16 +71,21 @@ export type MoveReply = {
 };
 /** Sent on the way to a ``GroupsReply``: all neighbours are known, the groups come next. */
 export type ProgressReply = { id: number; type: 'progress' };
-export type WorkerReply = GroupsReply | ProgressReply | MoveReply | { id: number; type: 'error'; error: string };
+export type WorkerReply = GroupsReply | PairsReply | ProgressReply | MoveReply | { id: number; type: 'error'; error: string };
 
 let last: {
   start: (goals: Goals) => Layout;
   shown: (xy: Float32Array) => Shown;
-  onMap: Shown;
+  /** Places on the map. */
+  from: Float32Array;
+  /** Measured when it is needed first. */
+  onMap: Shown | null;
   /** Null until the first ``move``. */
   arranger: Layout | null;
   goals: Goals;
 } | null = null;
+/** The last ``pairs`` request, until its details are known. */
+let grouped: { pairs: Int32Array; of: Int32Array } | null = null;
 let timer = 0;
 /** Round in which the layout stops by itself. */
 let end = 0;
@@ -101,9 +120,10 @@ let search: GpuSearch | null = null;
 /** False once the search on the graphics card has failed. */
 let canSearch = true;
 
-async function findNeighbours(vec: Int8Array, n: number, dims: number): Promise<Neighbours> {
+/** With known ``pairs`` little is left to search, so the graphics card is not needed. */
+async function findNeighbours(vec: Int8Array, n: number, dims: number, pairs: Int32Array | null = null): Promise<Neighbours> {
   // For fewer, getting the graphics card ready takes longer than the search.
-  if (canSearch && n > EXACT) {
+  if (canSearch && n > EXACT && !pairs) {
     try {
       search ??= new GpuSearch();
       return await search.nearest(vec, n, dims);
@@ -116,7 +136,7 @@ async function findNeighbours(vec: Int8Array, n: number, dims: number): Promise<
   }
   if (canHelp && n >= WORTH_HELP) {
     try {
-      return await nearest(vec, n, dims, team);
+      return await nearest(vec, n, dims, team, pairs);
     } catch (e) {
       console.warn('Searching without helpers', e);
       canHelp = false;
@@ -124,18 +144,19 @@ async function findNeighbours(vec: Int8Array, n: number, dims: number): Promise<
       helpers = [];
     }
   }
-  return nearest(vec, n, dims, alone());
+  return nearest(vec, n, dims, alone(), pairs);
 }
 
 let grouper: GpuGroups | null = null;
 /** False once the grouping on the graphics card has failed. */
 let canGroup = true;
 
-async function groupsOf(neighbours: Neighbours, vec: Int8Array, dims: number): Promise<Groups> {
-  if (canGroup && vec.length / dims > EXACT) {
+/** The group of each molecule, or null when the graphics card cannot find them. */
+async function onCard(n: number, links: () => Links): Promise<Int32Array | null> {
+  if (canGroup && n > EXACT) {
     try {
       grouper ??= new GpuGroups();
-      return describe(await grouper.find(neighbours), vec, dims);
+      return await grouper.find(links());
     } catch (e) {
       console.warn('Grouping without the graphics card', e);
       canGroup = false;
@@ -143,15 +164,15 @@ async function groupsOf(neighbours: Neighbours, vec: Int8Array, dims: number): P
       grouper = null;
     }
   }
-  return findGroups(neighbours, vec, dims);
+  return null;
 }
 
 function report(id: number, xy: Float32Array, done: boolean) {
-  const { arranger, onMap, shown } = last!;
-  const { rounds } = arranger!;
+  const { shown, from } = last!;
+  const { rounds } = last!.arranger!;
   const start = performance.now();
   const count = done || (rounds % COUNT_EVERY === 0 && start > countAfter);
-  const shares = count ? { map: onMap, now: shown(xy) } : null;
+  const shares = count ? { map: (last!.onMap ??= shown(from)), now: shown(xy) } : null;
   if (count) countAfter = performance.now() + (performance.now() - start) / COUNT_SHARE;
   send({ id, type: 'move', xy, rounds, done, shares }, [xy.buffer]);
 }
@@ -196,11 +217,22 @@ async function answer(request: WorkerRequest) {
     return;
   }
   self.clearTimeout(timer);
-  if (request.type === 'groups') {
+  if (request.type === 'pairs') {
+    const { n, pairs } = request;
+    last?.arranger?.destroy();
+    last = null;
+    const of = (await onCard(n, () => linksOf(pairs, n))) ?? groupPairs(pairs, n);
+    const sizes = bySize(of);
+    grouped = { pairs, of };
+    send({ id, type: 'pairs', of, sizes });
+  } else if (request.type === 'groups' || request.type === 'details') {
     last?.arranger?.destroy();
     last = null;
     const { n, dims, vec, xy, width } = request;
-    const neighbours = await findNeighbours(vec, n, dims);
+    const known = request.type === 'details' ? grouped : null;
+    grouped = null;
+    if (request.type === 'details' && known?.of.length !== n) throw new Error('these molecules were not grouped yet');
+    const neighbours = await findNeighbours(vec, n, dims, known?.pairs);
     send({ id, type: 'progress' });
     const overall = overallShown(vec, n, dims);
     const shown = (places: Float32Array) => ({
@@ -219,8 +251,16 @@ async function answer(request: WorkerRequest) {
       }
       return new Arranger(neighbours, vec, dims, xy, pullsFor(goals));
     };
-    last = { start, shown, onMap: shown(xy), arranger: null, goals: BALANCED };
-    send({ id, type: 'groups', groups: await groupsOf(neighbours, vec, dims), neighbours: neighbours.index, k: neighbours.k });
+    last = { start, shown, from: xy, onMap: null, arranger: null, goals: BALANCED };
+    let groups: Groups;
+    if (known) {
+      joinSmall(known.of, neighbours);
+      groups = describe(known.of, vec, dims);
+    } else {
+      const of = await onCard(n, () => mutualLinks(neighbours));
+      groups = of ? describe(of, vec, dims) : findGroups(neighbours, vec, dims);
+    }
+    send({ id, type: 'groups', groups, neighbours: neighbours.index, k: neighbours.k });
   } else if (request.type === 'cancel') {
     // Gives the memory of the graphics card back; the next layout starts from the map.
     last?.arranger?.destroy();
