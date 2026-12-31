@@ -1,4 +1,4 @@
-"""Write the most similar molecules of every molecule, for the viewer's "Show similar groups" feature.
+"""Write the most similar molecules of every molecule, for the viewer's "Group this view" feature.
 
 To group the molecules on screen, the viewer needs to know which of them are similar. It can
 work that out from their vectors (see build_vector_tiles.py), but these are about five times the

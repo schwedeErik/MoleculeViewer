@@ -200,6 +200,26 @@ h3 {
   background: var(--danger-soft);
 }
 
+.link-btn {
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.link-btn:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.link-btn:disabled {
+  color: var(--ink-3);
+  cursor: default;
+}
+
 .icon-btn {
   width: 32px;
   padding: 0;
@@ -272,15 +292,20 @@ h3 {
   height: 16px;
 }
 
+/* Keeps the toolbar in one row. */
+@media (max-width: 1360px) {
+  .mapview .toolbar {
+    column-gap: 12px;
+  }
+
+  .mapview .theme-switch span {
+    display: none;
+  }
+}
+
 .segmented button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
-}
-
-input[type='range'] {
-  accent-color: var(--accent);
-  width: 104px;
-  margin: 0;
 }
 
 input[type='checkbox'] {
@@ -288,6 +313,199 @@ input[type='checkbox'] {
   width: 16px;
   height: 16px;
   margin: 0;
+}
+
+/* The track is filled up to the thumb by --fill, from 0 to 1 (see Slider in ui.tsx). */
+input[type='range'] {
+  --thumb: 16px;
+  --track: linear-gradient(
+    to right,
+    var(--accent) calc(var(--thumb) / 2 + (100% - var(--thumb)) * var(--fill, 0)),
+    var(--line-strong) 0
+  );
+  appearance: none;
+  width: 104px;
+  height: 20px;
+  margin: 0;
+  background: none;
+  cursor: pointer;
+}
+
+input[type='range']::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--track);
+}
+
+input[type='range']::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--track);
+}
+
+input[type='range']::-webkit-slider-thumb {
+  appearance: none;
+  width: var(--thumb);
+  height: var(--thumb);
+  margin-top: -6px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  background: var(--surface);
+}
+
+input[type='range']::-moz-range-thumb {
+  box-sizing: border-box;
+  width: var(--thumb);
+  height: var(--thumb);
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  background: var(--surface);
+}
+
+input[type='range']:hover:not(:disabled) {
+  --thumb: 18px;
+}
+
+input[type='range']:hover:not(:disabled)::-webkit-slider-thumb {
+  margin-top: -7px;
+}
+
+input[type='range']:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.switch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.switch:has(input:disabled) {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.switch input {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 20px;
+  border-radius: 10px;
+  background: var(--ink-3);
+  cursor: inherit;
+  transition: background 0.15s;
+}
+
+.switch input::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--surface);
+  transition: transform 0.15s;
+}
+
+.switch input:checked {
+  background: var(--accent);
+}
+
+.switch input:checked::before {
+  transform: translateX(14px);
+}
+
+/* A name with a smaller explanation below. */
+.two-lines {
+  display: grid;
+  text-align: left;
+  line-height: 1.3;
+  white-space: nowrap;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.two-lines small {
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.popover {
+  position: relative;
+}
+
+.popover-button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 8px 0 10px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: transparent;
+  cursor: pointer;
+}
+
+.popover-button:hover,
+.popover-button[aria-expanded='true'] {
+  background: var(--surface-hover);
+}
+
+.popover-button > svg {
+  width: 14px;
+  height: 14px;
+  color: var(--ink-3);
+  transform: rotate(-90deg);
+}
+
+.popover-panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 16px);
+  z-index: 1;
+  width: 296px;
+  padding: 14px;
+  color: var(--ink-2);
+}
+
+.popover-panel p {
+  margin: 6px 0 12px;
+}
+
+.popover-panel input[type='range'] {
+  width: 100%;
+}
+
+.popover-panel .two-lines {
+  white-space: normal;
+}
+
+.popover-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  color: var(--ink);
+}
+
+.popover-head h3 {
+  font-size: 14px;
+}
+
+.popover-head output {
+  font-weight: 600;
+}
+
+.range-ends {
+  display: flex;
+  justify-content: space-between;
+  color: var(--ink-3);
+  font-size: 12px;
 }
 
 .field {
@@ -676,6 +894,10 @@ input[type='checkbox'] {
   flex: none;
 }
 
+.toolbar-settings {
+  display: contents;
+}
+
 .toolbar-group {
   display: flex;
   align-items: center;
@@ -880,227 +1102,572 @@ input[type='checkbox'] {
   z-index: 1;
 }
 
-.untangle-panel {
+/* ---------- Groups ---------- */
+
+/* The groups (or the legend) on the left, the dock at the bottom of the rest. */
+.group-ui {
   position: absolute;
-  left: 50%;
-  bottom: 12px;
-  transform: translateX(-50%);
+  inset: 12px;
   z-index: 4;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px 8px 8px;
-  width: max-content;
-  max-width: min(1040px, calc(100% - 24px));
+  gap: 12px;
+  pointer-events: none;
   font-size: 13px;
-  color: var(--ink-2);
 }
 
-.untangle-panel .btn {
-  flex: none;
-}
-
-.untangle-move {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-  cursor: pointer;
-}
-
-.untangle-move:has(input:disabled) {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.untangle-move input[type='range'] {
-  width: 90px;
-}
-
-.untangle-limit {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-}
-
-/* One slider per goal, in a row of their own. */
-.untangle-goals {
-  flex: 1 0 100%;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 20px;
-  padding-left: 4px;
-}
-
-.untangle-goals strong {
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.untangle-goals label {
-  flex: 1 1 160px;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 2px 8px;
-}
-
-/* How well the goal is met. */
-.untangle-goals label span {
-  color: var(--ink);
-  font-variant-numeric: tabular-nums;
-}
-
-.untangle-goals input {
-  width: 100%;
-  margin: 0;
+.group-ui > [data-ds-ui] {
+  pointer-events: auto;
 }
 
 .groups-panel {
-  position: absolute;
-  left: 12px;
-  bottom: 12px;
-  z-index: 3;
-  width: 288px;
-  max-height: calc(100% - 24px);
-  overflow: auto;
-  padding: 10px 12px;
-  font-size: 12px;
+  flex: none;
+  align-self: flex-start;
+  display: flex;
+  flex-direction: column;
+  width: 300px;
+  max-height: 100%;
   color: var(--ink-2);
 }
 
-.groups-panel h2 {
-  font-size: 13px;
-  margin: 0 0 8px;
-  color: var(--ink);
-}
-
-/* Above the legend, on maps with groups for the whole map. */
+/* On maps that can be coloured in two ways. */
 .color-switch {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-bottom: 10px;
-  pointer-events: auto;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
 }
 
-.groups-grid {
+.path {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.path ol {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  list-style: none;
+}
+
+.path li {
+  flex: none;
+  display: flex;
+  align-items: center;
+}
+
+.path li > svg {
+  width: 14px;
+  height: 14px;
+  color: var(--ink-3);
+}
+
+.path li button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--ink-2);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.path li button:hover:not(:disabled, [aria-current]) {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.path li button[aria-current] {
+  color: var(--ink);
+  font-weight: 600;
+  cursor: default;
+}
+
+.path li button svg {
+  width: 15px;
+  height: 15px;
+}
+
+.color-dots {
+  display: flex;
+}
+
+.color-dots span {
+  width: 11px;
+  height: 11px;
+  border: 1px solid var(--surface);
+  border-radius: 50%;
+}
+
+.color-dots span + span {
+  margin-left: -4px;
+}
+
+.groups-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 8px 0 14px;
+}
+
+.groups-panel[data-open='false'] .groups-head {
+  padding-bottom: 10px;
+}
+
+.groups-head h2 {
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 1.3;
+}
+
+.groups-head p {
+  margin: 0;
+  font-size: 12px;
+}
+
+.groups-head .icon-btn svg {
+  transform: rotate(-90deg);
+}
+
+.groups-panel[data-open='false'] .groups-head .icon-btn svg {
+  transform: rotate(90deg);
+}
+
+.groups-selection {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+}
+
+.groups-selection > span:nth-child(2) {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.groups-selection .link-btn {
+  margin-left: auto;
+}
+
+.groups-list {
+  flex: 1 1 auto;
   display: grid;
   grid-template-columns: 1fr 1fr;
+  grid-auto-rows: max-content;
+  align-content: start;
   gap: 8px;
-  margin-bottom: 8px;
+  min-height: 0;
+  padding: 2px 12px 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
 }
 
-/* Three in a row: those similar to the last one selected. */
-.groups-grid-small {
+.groups-list p {
+  grid-column: 1 / -1;
+  margin: 4px 2px 0;
+  font-size: 12px;
+}
+
+.groups-similar {
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.groups-similar h3 {
+  margin-bottom: 8px;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.groups-similar > div {
+  display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 6px;
 }
 
-.groups-grid-small .group-card-empty {
-  height: 56px;
-}
-
+/* The line in the group's colour is as long as the group is large, compared with the largest. */
 .group-card {
-  font: inherit;
-  color: var(--ink-2);
-  text-align: left;
+  position: relative;
+  min-width: 0;
   padding: 0;
   overflow: hidden;
-  background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: var(--r-control);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
   cursor: pointer;
 }
 
+.group-card::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: max(6px, calc(100% * var(--share)));
+  height: 3px;
+  background: var(--group-color);
+}
+
 .group-card:hover,
+.group-card[data-pointed],
 .group-card[aria-pressed='true'] {
   border-color: var(--group-color);
   box-shadow: 0 0 0 1px var(--group-color);
 }
 
-.group-card-empty {
+.group-drawing {
   display: grid;
   place-items: center;
-  height: 84px;
+  overflow: hidden;
+  color: var(--ink-3);
   font-size: 12px;
-  color: var(--ink-2);
 }
 
-.group-card-label {
+.group-size {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 8px 6px;
+  padding: 2px 8px 7px;
+  font-size: 12px;
+  font-weight: 500;
 }
 
-.groups-panel > div + div {
-  margin-top: 4px;
-}
-
-.groups-panel > .btn {
-  margin-top: 8px;
-}
-
-.group-swatch {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--group-color);
-}
-
-/* A selected group has a tick on its colour. */
-.group-card[aria-pressed='true'] .group-swatch {
+/* A round tick box in the group's colour. */
+.group-mark {
   display: grid;
   place-items: center;
   width: 14px;
   height: 14px;
+  border: 2px solid var(--group-color);
+  border-radius: 50%;
 }
 
-.group-card[aria-pressed='true'] .group-swatch::after {
+.group-card[aria-pressed='true'] .group-mark {
+  background: var(--group-color);
+}
+
+.group-card[aria-pressed='true'] .group-mark::after {
   content: '';
   width: 3px;
-  height: 7px;
+  height: 6px;
   margin-top: -2px;
   border: solid var(--surface);
   border-width: 0 2px 2px 0;
   transform: rotate(45deg);
 }
 
-/* Beside the legend when they would overlap in the middle. */
-@media (max-width: 1680px) {
-  .untangle-panel {
-    left: auto;
-    right: 12px;
-    transform: none;
-    max-width: calc(100% - 324px);
+/* ---------- Dock ---------- */
+
+.dock {
+  position: relative;
+  align-self: flex-end;
+  max-width: 100%;
+  margin: 0 auto;
+}
+
+.dock-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 16px 8px 8px;
+}
+
+.dock-row + .dock-row {
+  border-top: 1px solid var(--line);
+}
+
+.dock-arrange {
+  justify-content: space-between;
+}
+
+.dock-error {
+  margin: 0;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+  color: var(--danger);
+}
+
+.dock-steps {
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(196px, 1fr));
+  gap: 8px;
+  min-width: 400px;
+  height: 48px;
+}
+
+.step-btn {
+  justify-content: flex-start;
+  gap: 10px;
+  height: 48px;
+  padding: 0 14px 0 12px;
+}
+
+.dock-arrange .step-btn {
+  height: 40px;
+  min-width: 116px;
+}
+
+.step-btn svg {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+
+/* Not possible now, but it says what to do, so it stays readable. */
+.step-btn:disabled {
+  border-color: var(--line);
+  background: transparent;
+  opacity: 1;
+}
+
+.step-btn:disabled :is(svg, .two-lines) {
+  color: var(--ink-3);
+}
+
+.step-btn:disabled small {
+  color: var(--ink-2);
+}
+
+.step-btn.btn-primary .two-lines,
+.step-btn.btn-primary small {
+  color: inherit;
+}
+
+/* While groups are being found, in the place of the two buttons. */
+.dock-progress {
+  grid-template-columns: 1fr auto;
+  align-content: center;
+  gap: 8px;
+  padding: 0 8px;
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.dock-progress ol {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dock-progress li {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--line-strong);
+}
+
+.dock-progress li[data-state='done'] {
+  background: var(--accent);
+}
+
+.dock-progress li[data-state='now']::before {
+  content: '';
+  display: block;
+  width: 40%;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+  animation: under-way 1.1s ease-in-out infinite alternate;
+}
+
+@keyframes under-way {
+  to {
+    transform: translateX(150%);
+  }
+}
+
+.scrub {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.scrub input {
+  flex: 1;
+  width: 130px;
+  min-width: 80px;
+}
+
+.dock-figure {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.course {
+  overflow: visible;
+}
+
+.course path {
+  fill: none;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.course-before {
+  stroke: var(--line-strong);
+  stroke-dasharray: 3 3;
+}
+
+.course-line {
+  stroke: var(--accent);
+}
+
+.course circle {
+  fill: var(--accent);
+}
+
+/* Three goals at the corners of a triangle, and one handle between them. */
+.balance {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 8px;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.balance label {
+  display: grid;
+  align-content: start;
+  line-height: 1.35;
+}
+
+.balance label:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.balance small {
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.balance-near,
+.balance svg {
+  grid-column: 1 / -1;
+  justify-self: center;
+  text-align: center;
+}
+
+.balance-stay {
+  text-align: right;
+}
+
+.balance svg {
+  order: 1;
+  width: 200px;
+  touch-action: none;
+  cursor: grab;
+}
+
+.balance svg:active {
+  cursor: grabbing;
+}
+
+.balance-overall,
+.balance-stay {
+  order: 2;
+}
+
+/* For the keyboard and screen readers; the handle is the same for the pointer. */
+.balance input[type='range'] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.balance-area {
+  fill: var(--surface-2);
+  stroke: var(--line-strong);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+
+.balance-grid {
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-width: 0.75;
+}
+
+.balance-middle {
+  fill: var(--ink-3);
+}
+
+.balance-handle {
+  fill: var(--accent);
+  stroke: var(--surface);
+  stroke-width: 3;
+}
+
+/* Two rows have to do beside the groups. */
+@media (min-width: 901px) and (max-width: 1130px) {
+  .course,
+  .dock-main > .switch small {
+    display: none;
   }
 
-  /* Leave room for the button bar below. */
+  .dock-row {
+    column-gap: 12px;
+  }
+
+  .scrub input {
+    width: 80px;
+  }
+}
+
+/* Leave room for the dock below. */
+@media (max-width: 1680px) {
   .detail-panel {
-    max-height: calc(100% - 84px);
+    max-height: calc(100% - 100px);
   }
 
   /* It has a second row then. */
   .map-area:is([data-untangled='moved'], [data-untangled='apart']) .detail-panel {
-    max-height: calc(100% - 156px);
+    max-height: calc(100% - 158px);
   }
 }
 
 .map-legend {
-  position: absolute;
-  left: 12px;
-  bottom: 12px;
-  z-index: 3;
-  padding: 10px 12px;
+  flex: none;
+  align-self: flex-start;
+  width: 300px;
   font-size: 12px;
   color: var(--ink-2);
-  min-width: 220px;
-  pointer-events: none;
+}
+
+.legend-body {
+  padding: 10px 12px;
 }
 
 .legend-title {
@@ -1240,30 +1807,176 @@ input[type='checkbox'] {
     min-width: 0;
   }
 
-  .detail-panel {
-    width: auto;
-    left: 12px;
-    top: auto;
-    bottom: 12px;
-    max-height: 60%;
+  /* The map's name in the first row, and below it the settings, which can be swiped sideways. */
+  .toolbar-group:has(> .wordmark) {
+    flex: 1;
+    min-width: 0;
   }
 
-  .map-legend,
-  .groups-panel {
+  .toolbar-group:has(> .wordmark) .select {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .toolbar-spacer {
     display: none;
   }
 
-  /* The detail panel uses the bottom edge here. */
-  .untangle-panel {
-    left: 12px;
-    top: 12px;
-    bottom: auto;
+  .toolbar-settings {
+    order: 1;
+    flex: 1 0 100%;
+    display: flex;
+    gap: 20px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    white-space: nowrap;
+  }
+
+  .toolbar-settings > * {
+    flex: none;
+  }
+
+  /* Over the dock. */
+  .map-area .detail-panel {
     width: auto;
-    max-width: none;
-    flex-wrap: wrap;
+    left: 8px;
+    right: 8px;
+    top: auto;
+    bottom: 8px;
+    z-index: 5;
+    max-height: 70%;
+  }
+
+  .map-legend {
+    display: none;
+  }
+
+  /* The groups lie side by side over the dock. */
+  .group-ui {
+    inset: 8px;
+    flex-direction: column;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .groups-panel,
+  .dock {
+    align-self: stretch;
+    width: auto;
+    margin: 0;
+  }
+
+  /* Their number, the selection and the button to hide them share a row. */
+  .groups-panel {
+    flex: 0 1 auto;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    min-height: 0;
+  }
+
+  .groups-panel > * {
+    grid-column: 1 / -1;
+  }
+
+  .groups-panel .groups-head {
+    display: contents;
+  }
+
+  .groups-head > div {
+    grid-area: 2 / 1;
+    padding: 8px 0 8px 14px;
+  }
+
+  .groups-head p {
+    display: none;
+  }
+
+  .groups-head .icon-btn {
+    grid-area: 2 / 3;
+    margin-right: 6px;
+  }
+
+  .groups-selection {
+    grid-area: 2 / 2;
+    justify-content: flex-end;
+    padding: 0 8px;
+    overflow: hidden;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .groups-selection .link-btn {
+    margin-left: 0;
+  }
+
+  .groups-list {
+    grid-row: 3;
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: 124px;
+    overflow: auto hidden;
+  }
+
+  .groups-list p,
+  .groups-similar {
+    display: none;
+  }
+
+  .dock-row {
+    gap: 8px;
+    padding: 8px;
+  }
+
+  .dock-main,
+  .dock-arrange {
+    justify-content: space-between;
+  }
+
+  /* The figures say enough here. */
+  .course,
+  .dock-steps .step-btn > svg {
+    display: none;
+  }
+
+  .dock-steps {
+    flex-basis: 100%;
+    grid-template-columns: 1fr 1fr;
+    min-width: 0;
+  }
+
+  .dock-progress {
+    grid-template-columns: 1fr auto;
+  }
+
+  .step-btn {
+    gap: 8px;
+    padding: 0 10px;
+  }
+
+  .dock-steps .two-lines {
+    min-width: 0;
+  }
+
+  .dock-steps small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* As wide as the dock. */
+  .popover {
+    position: static;
+  }
+
+  .popover-panel {
+    right: 0;
+    bottom: calc(100% + 8px);
+    left: 0;
+    width: auto;
   }
 
   .legal-footer {
+    justify-content: safe center;
     gap: 10px;
     font-size: 11px;
   }
@@ -1272,6 +1985,12 @@ input[type='checkbox'] {
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;
+  }
+
+  .dock-progress li[data-state='now']::before {
+    width: 100%;
+    opacity: 0.5;
+    animation: none;
   }
 }
 

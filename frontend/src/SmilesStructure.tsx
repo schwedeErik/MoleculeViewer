@@ -7,10 +7,24 @@ type SmilesStructureProps = {
   width: number;
   height: number;
   alt?: string;
+  /** Use all of a small area: cut off the empty border that the drawing comes with. */
+  crop?: boolean;
 };
 
+/** Space around a cropped drawing, and the least it shows, so that small molecules are not blown up (drawing units). */
+const MARGIN = 6;
+const LEAST = 150;
+
+function cropTo(svg: SVGSVGElement, ratio: number) {
+  const box = svg.getBBox();
+  const width = Math.max(box.width + 2 * MARGIN, (box.height + 2 * MARGIN) * ratio, LEAST);
+  const height = width / ratio;
+  const [x, y] = [box.x + (box.width - width) / 2, box.y + (box.height - height) / 2];
+  svg.setAttribute('viewBox', `${x} ${y} ${width} ${height}`);
+}
+
 /** Client-side 2D structure from SMILES (no backend / RDKit). */
-export function SmilesStructure({ smiles, width, height, alt }: SmilesStructureProps) {
+export function SmilesStructure({ smiles, width, height, alt, crop = false }: SmilesStructureProps) {
   const reactId = useId();
   const svgId = `smiles-${reactId.replace(/:/g, '')}`;
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -35,13 +49,14 @@ export function SmilesStructure({ smiles, width, height, alt }: SmilesStructureP
       (tree: unknown) => {
         try {
           drawer.draw(tree, el, theme);
+          if (crop) cropTo(el, width / height);
         } catch {
           setError(true);
         }
       },
       () => setError(true)
     );
-  }, [cleaned, width, height, theme]);
+  }, [cleaned, width, height, theme, crop]);
 
   return (
     <div style={{ position: 'relative', width, height }}>

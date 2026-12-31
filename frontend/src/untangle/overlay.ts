@@ -66,20 +66,21 @@ const VISIBLE = 0.9;
 const MARGIN = 1.25;
 
 /**
- * The view that shows the dots at ``places`` well, in the area that the legend on the left and the
- * button bar at the bottom leave free. Null when the present view does already.
+ * The view that shows the dots at ``places`` well, in the area that the groups on the left and the
+ * dock at the bottom leave free. Null when the present view does already.
  */
 export function viewOf(plot: unknown, host: HTMLElement, places: Float32Array): Bounds | null {
   const view = readMapView(plot);
   const n = places.length / 2;
   if (!view || n === 0) return null;
   const { width, height, left, bottom } = host.getBoundingClientRect();
-  const legend = host.querySelector('.groups-panel')?.getBoundingClientRect();
-  const bar = host.querySelector('.untangle-panel')?.getBoundingClientRect();
-  // On a small screen they can take up most of it; then there is no free side.
-  const covered = (part: number) => (part > 0.5 ? 0 : Math.max(0, part));
-  const x0 = legend ? covered((legend.right - left) / width) : 0;
-  const y1 = 1 - (bar ? covered((bottom - bar.top) / height) : 0);
+  // They are above each other at the bottom of a small screen.
+  let [x0, y1] = [0, 1];
+  for (const panel of host.querySelectorAll('.groups-panel, .dock')) {
+    const { right, top } = panel.getBoundingClientRect();
+    if (panel.matches('.groups-panel') && right - left < width / 2) x0 = (right - left) / width;
+    else y1 = Math.max(0.4, Math.min(y1, 1 - (bottom - top) / height));
+  }
   const free = { x: [x0, 1], y: [0, y1] } as const;
 
   /** Of the dots along one side of the screen, as shares of it: where the middle 96 % begin and end. */

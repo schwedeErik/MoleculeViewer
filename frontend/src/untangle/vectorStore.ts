@@ -1,5 +1,5 @@
 /**
- * Reader for the small vector files behind "Show similar groups" (``vtile-v2``,
+ * Reader for the small vector files behind "Group this view" (``vtile-v2``,
  * written by backend/scripts/build_vector_tiles.py): a tree in which every node
  * keeps the first rows of its area in the map's load order. Rows carry their own
  * position, rank and vector, so nothing is read from the map tiles.
