@@ -11,10 +11,15 @@ import type { Listed, NeighbourStore } from './neighbourStore';
 import { UntangleOverlay, flyTo, readMapView, viewOf, type OverlayPoints } from './overlay';
 import type { Accept, Bounds, Picked, Points, VectorStore } from './vectorStore';
 
+/**
+ * The most that can be chosen on any map. From prepared lists a million works too (15 to 25 s and 2 GB), but then
+ * the dots cannot be rearranged: raise this to offer it again on the maps that have lists.
+ */
+const MOST_OFFERED = 250_000;
 /** The user's choices for how many molecules are grouped at once at most, all of them round numbers; a fuller view uses a sample of this size. */
 export const LIMITS = [1_000, 10_000, 100_000, 1_000_000]
   .flatMap((ten) => [10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 25, 28, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 90].map((v) => (v * ten) / 10))
-  .filter((limit) => limit >= 2_000 && limit <= 1_000_000);
+  .filter((limit) => limit >= 2_000 && limit <= MOST_OFFERED);
 /** Most molecules that can be grouped at once on a map: many can only be grouped from prepared lists. */
 export const mostOn = (lists: NeighbourStore | null) =>
   LIMITS.find((limit) => limit >= Math.max(MOST_COMPARED, lists?.count ?? 0)) ?? LIMITS[LIMITS.length - 1];
