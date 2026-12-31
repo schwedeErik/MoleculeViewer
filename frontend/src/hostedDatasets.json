@@ -15,7 +15,7 @@
     "embedding_method": "molformer",
     "embedding_dim": 768,
     "molecule_count": 249455,
-    "deepscatter_orders": ["ranked", "shuffled"]
+    "deepscatter_orders": ["shuffled"]
   },
   {
     "id": 7,
@@ -24,6 +24,6 @@
     "embedding_method": "molformer",
     "embedding_dim": 768,
     "molecule_count": 2332202,
-    "deepscatter_orders": ["ranked", "shuffled"]
+    "deepscatter_orders": ["shuffled"]
   }
 ]

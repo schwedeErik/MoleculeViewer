@@ -25,6 +25,8 @@ MAPS = {
     "zinc250k_mf": ROOT / "data/maps/zinc250k_mf/app",
     "chembl_mf_groups": ROOT / "data/maps/chembl_mf_groups/app",
 }
+#: The maps on the page, and their load orders.
+SHOWN = ROOT / "frontend/src/hostedDatasets.json"
 #: Project with the manifests, the tiles and everything not listed below.
 MAIN = "chemmaps-maps"
 #: Parts in other projects: these have almost as many files as fit into one.
@@ -64,14 +66,18 @@ def manifest_for(slug: str, path: Path, url: str) -> str:
 
 
 def prepare(out: Path, url: str) -> dict[str, tuple[int, int]]:
-    """Files and bytes of each project."""
+    """Files and bytes of each project. Only the load orders that the page offers are taken."""
     sizes: dict[str, tuple[int, int]] = {}
+    shown = {d["slug"]: d["deepscatter_orders"] for d in json.loads(SHOWN.read_text())}
+    if shown.keys() != MAPS.keys():
+        raise SystemExit(f"{SHOWN.name} lists other maps than this script: {', '.join(shown)}")
     for slug, app in MAPS.items():
-        orders = [p.parent.name for p in app.glob("*/manifest.json")]
-        if not orders:
-            raise SystemExit(f"{app}: no map there")
-        for part in [*orders, *STORES]:
-            project = APART.get((slug, part), MAIN)
+        orders = shown[slug]
+        for order in orders:
+            if not (app / order / "manifest.json").exists():
+                raise SystemExit(f"{app / order}: no map there")
+        for part in [*orders, "smiles", "groups", *(f"{store}/{order}" for store in ("vectors", "near") for order in orders)]:
+            project = APART.get((slug, part.split("/")[0]), MAIN)
             for file in sorted((app / part).rglob("*")):
                 if not file.is_file():
                     continue
