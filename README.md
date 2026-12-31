@@ -18,12 +18,13 @@ ChemMaps is the software for the Master's thesis *"ChemMaps: Real-Time Interacti
 
 The static demo at **[chemmaps.de](https://chemmaps.de)** runs entirely in the browser. You don't need to install anything.
 
-- **Datasets:** ChEMBL (~1.36 M molecules) and ZINC 250k.
-- **Ranked vs. shuffled:** each dataset comes in two row orders. **Ranked** is the importance order. **Shuffled** is the random baseline from the thesis. Switching between them shows the effect of the ranking.
+- **Datasets:** PubChem (9 M molecules), ChEMBL (~1.36 M) and ZINC 250k.
+- **Similar groups:** colour the molecules in view by similarity, group again within a group, and move similar ones together. See [Similar groups](#similar-groups-prototype).
+- **Ranked vs. shuffled:** ZINC 250k comes in two row orders. **Ranked** is the importance order. **Shuffled** is the random baseline from the thesis. Switching between them shows the effect of the ranking.
 - **Controls:** pan and zoom, the LOD slider (point budget), point size, and hover/click for structure details. Structures are drawn client-side from SMILES.
 - **Not included:** the demo has no backend, so you can't upload datasets and the legacy deck.gl/MVT viewer isn't available. For those, run the full stack locally (below).
 
-The demo runs the same frontend code as `main` in static mode, with the tiles bundled in. See [Static build](#static-build-chemmapsde).
+The demo runs the frontend of `develop` in static mode, with the maps on Cloudflare Pages. See [Static build](#static-build-chemmapsde).
 
 ---
 
@@ -216,13 +217,23 @@ npm run dev:static      # local preview without a backend
 npm run build:pages     # production build into frontend/dist
 ```
 
-**Deployment.** The [`static-gh-pages`](https://github.com/schwedeErik/MoleculeViewer/tree/static-gh-pages) branch adds three things to this code:
+**Deployment.** Pushing to the [`static-gh-pages`](https://github.com/schwedeErik/MoleculeViewer/tree/static-gh-pages) branch publishes the page to GitHub Pages under `chemmaps.de` ([workflow](.github/workflows/github-pages.yml)). To ship changes, merge `develop` into it.
 
-- the bundled tile trees under `frontend/public/deepscatter/`,
-- `frontend/public/CNAME`,
-- a GitHub Actions workflow that publishes `frontend/dist` to GitHub Pages under `chemmaps.de`.
+The maps are not part of the page, as GitHub Pages allows 1 GB and they have 2.6 GB. They are on Cloudflare Pages, whose free plan has no limit for the total but one of 20,000 files per project, so there are three projects:
 
-Pushing to that branch redeploys the site. To ship frontend changes from `main`, merge `main` into `static-gh-pages`.
+| Project | Content | Files | Size |
+|---|---|---|---|
+| `chemmaps-maps` | everything except the two below | 10,713 | 417 MB |
+| `chemmaps-pubchem-vectors` | vectors of PubChem 9M (MoLFormer) | 19,942 | 1,514 MB |
+| `chemmaps-pubchem-lists` | its lists of similar molecules | 17,581 | 715 MB |
+
+The build finds them through `VITE_DATA_URL` and lists the maps of `frontend/src/hostedDatasets.json`. To upload new files:
+
+```bash
+cd backend
+python -m scripts.prepare_hosting ../data/hosted   # one folder per project; prints the upload commands
+npx wrangler login                                 # once, in the browser
+```
 
 ---
 

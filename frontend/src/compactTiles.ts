@@ -149,11 +149,12 @@ export function decodeCompactTile(raw: Uint8Array, groups?: TileGroups | null): 
   return tableToIPC(new Table(schema, [new RecordBatch(schema, data)]), 'stream');
 }
 
-/** Deepscatter ``tileProxy`` that serves compact tiles as ordinary Arrow tiles. */
-export function compactTileProxy(suffix = '.ctile.gz', groups?: TileGroups | null) {
+/** Deepscatter ``tileProxy`` that serves the compact tiles below ``sourceUrl`` as ordinary Arrow tiles. */
+export function compactTileProxy(sourceUrl: string, suffix = '.ctile.gz', groups?: TileGroups | null) {
   return {
+    /** ``endpoint`` is only the path of a tile, and the tiles can be on another site. */
     async apiCall(endpoint: string): Promise<Uint8Array> {
-      const url = new URL(endpoint.replace(/\.feather$/, suffix), window.location.origin).href;
+      const url = new URL(endpoint.replace(/\.feather$/, suffix), sourceUrl).href;
       return decodeCompactTile(await fetchGunzip(url), groups);
     }
   };

@@ -594,7 +594,8 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       const height = Math.max(Math.floor(rect.height), 240);
 
       try {
-        const manifestUrl = `${deepscatterTilesUrl(datasetSlug, order)}/manifest.json`;
+        const sourceUrl = deepscatterTilesUrl(datasetSlug, order);
+        const manifestUrl = `${sourceUrl}/manifest.json`;
         const fetches: Promise<Response>[] = [fetch(manifestUrl)];
         if (!isStatic && apiBase) {
           fetches.push(fetch(`${apiBase}/bounds?dataset=${encodeURIComponent(datasetSlug)}`));
@@ -695,10 +696,8 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
         });
         if (tileFormat === 'ctile-v1') {
           // Compact gzip tiles: decoded to ordinary Arrow tiles before Deepscatter sees them.
-          (plot as unknown as { tileProxy: unknown }).tileProxy = compactTileProxy(tileSuffix, groups);
+          (plot as unknown as { tileProxy: unknown }).tileProxy = compactTileProxy(sourceUrl, tileSuffix, groups);
         }
-
-        const sourceUrl = deepscatterTilesUrl(datasetSlug, order);
 
         if (!ranked) maxRank = 0;
         await plot.plotAPI({

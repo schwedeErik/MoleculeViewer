@@ -1,0 +1,29 @@
+[
+  {
+    "id": 5,
+    "slug": "pubchem9m_molformer",
+    "name": "PubChem 9M (MoLFormer)",
+    "embedding_method": "molformer",
+    "embedding_dim": 768,
+    "molecule_count": 8999908,
+    "deepscatter_orders": ["shuffled"]
+  },
+  {
+    "id": 6,
+    "slug": "zinc250k_mf",
+    "name": "ZINC 250k (MoLFormer)",
+    "embedding_method": "molformer",
+    "embedding_dim": 768,
+    "molecule_count": 249455,
+    "deepscatter_orders": ["ranked", "shuffled"]
+  },
+  {
+    "id": 2,
+    "slug": "chembl13m",
+    "name": "ChEMBL (~1.4M)",
+    "embedding_method": "maccs",
+    "embedding_dim": 167,
+    "molecule_count": 1358976,
+    "deepscatter_orders": ["ranked"]
+  }
+]

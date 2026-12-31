@@ -28,7 +28,11 @@ jobs:
 
       - name: Install and build
         working-directory: frontend
+        env:
+          # The maps are too large for GitHub Pages; see "Deployment" in the README.
+          VITE_DATA_URL: https://chemmaps-maps.pages.dev
         run: |
+          rm -rf public/deepscatter public/datasets.json
           npm ci --legacy-peer-deps
           npm run build:pages
 
