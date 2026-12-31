@@ -862,6 +862,11 @@ input[type='checkbox'] {
   opacity: 0.12;
 }
 
+/* After a step the dots are no longer where the map has them. */
+.map-area[data-untangled='apart'] #container-for-webgl-canvas {
+  opacity: 0;
+}
+
 .map-area[data-untangled] #deepscatter-svg circle {
   display: none;
 }
@@ -990,6 +995,16 @@ input[type='checkbox'] {
   margin-bottom: 8px;
 }
 
+/* Three in a row: those similar to the last one selected. */
+.groups-grid-small {
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.groups-grid-small .group-card-empty {
+  height: 56px;
+}
+
 .group-card {
   font: inherit;
   color: var(--ink-2);
@@ -1038,6 +1053,24 @@ input[type='checkbox'] {
   background: var(--group-color);
 }
 
+/* A selected group has a tick on its colour. */
+.group-card[aria-pressed='true'] .group-swatch {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+}
+
+.group-card[aria-pressed='true'] .group-swatch::after {
+  content: '';
+  width: 3px;
+  height: 7px;
+  margin-top: -2px;
+  border: solid var(--surface);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
 /* Beside the legend when they would overlap in the middle. */
 @media (max-width: 1680px) {
   .untangle-panel {
@@ -1053,7 +1086,7 @@ input[type='checkbox'] {
   }
 
   /* It has a second row then. */
-  .map-area[data-untangled='moved'] .detail-panel {
+  .map-area:is([data-untangled='moved'], [data-untangled='apart']) .detail-panel {
     max-height: calc(100% - 156px);
   }
 }

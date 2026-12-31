@@ -1,5 +1,5 @@
 import Scatterplot from 'deepscatter';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiBase, deepscatterTilesUrl, isStatic, loadDatasetsCatalog } from './config';
 import {
   DEFAULT_LOD_LEVEL,
@@ -27,7 +27,8 @@ import { GroupsPanel, UntanglePanel } from './untangle/UntanglePanel';
 import { loadOverview, overviewColors, type Overview } from './untangle/overview';
 import { LIMITS, useUntangle } from './untangle/useUntangle';
 import { loadNeighbourStore } from './untangle/neighbourStore';
-import { loadVectorStore } from './untangle/vectorStore';
+import { readMapView } from './untangle/overlay';
+import { loadVectorStore, type Bounds } from './untangle/vectorStore';
 
 export type DeepscatterViewProps = {
   onBack: () => void;
@@ -103,10 +104,10 @@ function readLiveMaxIx(plot: InstanceType<typeof Scatterplot> | null): number | 
 }
 
 /**
- * Colours of the map: by group, one of them standing out if ``chosen``, or by rank when there is
+ * Colours of the map: by group, the ``chosen`` ones standing out, or by rank when there is
  * no overview. A map without a ranking (``maxRank`` 0) then has one colour.
  */
-function colorEncoding(theme: Theme, maxRank: number, overview: Overview | null, chosen = -1) {
+function colorEncoding(theme: Theme, maxRank: number, overview: Overview | null, chosen: number[] = []) {
   if (overview) return { field: 'group', domain: groupNames(overview), range: overviewColors(overview, theme, chosen) };
   const range = maxRank ? RANK_SCALE[theme].range : [PLAIN_COLOR[theme], PLAIN_COLOR[theme]];
   return { field: 'rank', domain: [1, Math.max(2, maxRank)], range, transform: 'log' };
@@ -128,6 +129,37 @@ function paintMapBackground(container: HTMLElement | null, theme: Theme) {
 
 /** Shown instead of regl's message when the browser gives no (or no longer a) WebGL context. */
 const NO_GRAPHICS = 'no graphics';
+/** The map restarts by itself this often within this time; after that something is wrong for good. */
+const MAX_RESTARTS = 2;
+const RESTARTS_WITHIN_MS = 120_000;
+/** From when on the page says that the graphics are missing, and until when it keeps trying. Chrome holds them back for two minutes after repeated crashes. */
+const GRAPHICS_SLOW_MS = 8_000;
+const GRAPHICS_WAIT_MS = 150_000;
+
+/** Wait until the browser gives WebGL contexts (again), as after a crash of its graphics process. */
+async function graphicsBack(onSlow: () => void, cancelled: () => boolean): Promise<boolean> {
+  const start = performance.now();
+  let slow = false;
+  while (!cancelled() && performance.now() - start < GRAPHICS_WAIT_MS) {
+    await new Promise((resolve) => setTimeout(resolve, slow ? 3_000 : 500));
+    const gl = document.createElement('canvas').getContext('webgl');
+    const given = gl !== null && !gl.isContextLost();
+    gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    if (given) return true;
+    if (!slow && performance.now() - start > GRAPHICS_SLOW_MS) {
+      slow = true;
+      onSlow();
+    }
+  }
+  return false;
+}
+
+/** Deepscatter leaves this much room around a box it is told to show. */
+const ZOOM_MARGIN = 1.111;
+const withoutMargin = ([a, b]: [number, number]): [number, number] => {
+  const half = (b - a) / 2 / ZOOM_MARGIN;
+  return [(a + b) / 2 - half, (a + b) / 2 + half];
+};
 
 /**
  * Close a map and give its WebGL context back. Deepscatter's own destroy keeps
@@ -363,9 +395,9 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   /** Groups of the whole map, for the maps that have them. */
   const [overview, setOverview] = useState<Overview | null>(null);
   const shownOverview = colorBy === 'groups' || !ranked ? overview : null;
-  /** Group of the whole map whose drawing is under the pointer, and the one the user clicked; -1 for none. */
+  /** Group of the whole map whose drawing is under the pointer (or -1), and the ones the user selected. */
   const [focusedGroup, setFocusedGroup] = useState(-1);
-  const [pinnedGroup, setPinnedGroup] = useState(-1);
+  const [selectedGroups, setSelectedGroups] = useState<number[]>([]);
   const untangle = useUntangle({
     plot: plotRef,
     host: mapAreaRef,
@@ -381,7 +413,10 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   });
   clickGroupRef.current = (x, y, point) => {
     if (untangle.active.current) untangle.clickAt(x, y);
-    else if (shownOverview) setPinnedGroup(point ? shownOverview.groupOf(point.rank) : -1);
+    else if (shownOverview && point) {
+      const group = shownOverview.groupOf(point.rank);
+      setSelectedGroups((groups) => (groups.includes(group) ? groups : [...groups, group]));
+    }
   };
   const { active: untangleActive, setStore: setUntangleStore, onViewChange: onUntangleViewChange } = untangle;
   const lookupSmiles = useCallback(
@@ -391,6 +426,10 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   const [status, setStatus] = useState<string>('Loading…');
   const [error, setError] = useState<string | null>(null);
   const [plotReady, setPlotReady] = useState(false);
+  /** Goes up to start the map again after the graphics have stopped, at the view it had. */
+  const [restart, setRestart] = useState(0);
+  const restartsRef = useRef<number[]>([]);
+  const resumeRef = useRef<{ map: string; view: Bounds } | null>(null);
   const [selected, setSelected] = useState<MoleculeDetail | null>(null);
   const [bounds, setBounds] = useState<{
     min_x: number;
@@ -498,7 +537,28 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
     if (!el) return;
 
     let cancelled = false;
+    let recovering = false;
     let plot: InstanceType<typeof Scatterplot> | null = null;
+    const map = `${datasetSlug}/${order}`;
+    const resume = resumeRef.current?.map === map ? resumeRef.current.view : null;
+
+    /** The browser gives no (or no longer) graphics: start the map again once it does. */
+    const recover = async () => {
+      if (recovering) return;
+      recovering = true;
+      const giveUp = () => {
+        setStatus('');
+        setError(NO_GRAPHICS);
+      };
+      const now = Date.now();
+      restartsRef.current = restartsRef.current.filter((t) => now - t < RESTARTS_WITHIN_MS);
+      if (restartsRef.current.length >= MAX_RESTARTS) return giveUp();
+      setStatus("Waiting for the browser's graphics…");
+      const back = await graphicsBack(giveUp, () => cancelled);
+      if (!back || cancelled) return;
+      restartsRef.current.push(Date.now());
+      setRestart((n) => n + 1);
+    };
 
     const run = async () => {
       setError(null);
@@ -511,11 +571,11 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       setLiveIx(null);
       setInView(null);
       setTilesLoading(true);
-      setExact(false);
+      if (!resume) setExact(false);
       setSelected(null);
       setOverview(null);
       setFocusedGroup(-1);
-      setPinnedGroup(-1);
+      setSelectedGroups([]);
 
       await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
       if (cancelled) return;
@@ -616,11 +676,12 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
         const renderScale = enableHiDpiCanvas(el, width, height);
         el.querySelector('#container-for-webgl-canvas canvas')?.addEventListener('webglcontextlost', () => {
           if (cancelled) return; // closed on purpose
+          const view = readyRef.current && readMapView(plot)?.bounds;
+          if (view) resumeRef.current = { map, view: { x: withoutMargin(view.x), y: withoutMargin(view.y) } };
           readyRef.current = false;
           setPlotReady(false);
           setUntangleStore(null);
-          setStatus('');
-          setError(NO_GRAPHICS);
+          void recover();
         });
         if (tileFormat === 'ctile-v1') {
           // Compact gzip tiles: decoded to ordinary Arrow tiles before Deepscatter sees them.
@@ -638,7 +699,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
           point_size: 2,
           background_color: MAP_COLORS[themeRef.current].background,
           duration: 600,
-          ...(zoomBbox ? { zoom: { bbox: zoomBbox } } : {}),
+          ...(resume || zoomBbox ? { zoom: { bbox: resume ?? zoomBbox } } : {}),
           encoding: {
             x: { field: 'x', transform: 'literal' },
             y: { field: 'y', transform: 'literal' },
@@ -737,6 +798,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
         };
 
         readyRef.current = true;
+        resumeRef.current = null;
         setPlotReady(true);
         onUntangleViewChange();
         setStatus('');
@@ -747,8 +809,12 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
         } else {
           console.error('Deepscatter load failed', e);
           const msg = e instanceof Error ? e.message : String(e);
-          setError(/webgl/i.test(msg) ? NO_GRAPHICS : msg || 'Unknown Deepscatter error');
-          setStatus('');
+          if (recovering) return;
+          if (/webgl/i.test(msg)) void recover();
+          else {
+            setError(msg || 'Unknown Deepscatter error');
+            setStatus('');
+          }
         }
       }
     };
@@ -768,7 +834,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
     };
     // Intentionally omit maxPoints/pointSize — those update in the next effect.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [datasetSlug, order, tilesReady, selectMolecule, clearHover, refreshStatus, scheduleAutoDensity, setUntangleStore, onUntangleViewChange, untangleActive]);
+  }, [datasetSlug, order, tilesReady, restart, selectMolecule, clearHover, refreshStatus, scheduleAutoDensity, setUntangleStore, onUntangleViewChange, untangleActive]);
 
   // Detail or size slider moved: re-derive point budget, size and opacity.
   useEffect(() => {
@@ -781,8 +847,8 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   // Recolour the map when the theme or what the colours mean changes, or a group is to stand out.
   // Under the groups of a single view it goes back to the rank (or to one colour): two sets of
   // groups would mix.
-  const viewGrouped = untangle.state.phase === 'on';
-  const chosenGroup = focusedGroup >= 0 ? focusedGroup : pinnedGroup;
+  const viewGrouped = untangle.state.depth > 0;
+  const chosenGroups = useMemo(() => (focusedGroup >= 0 ? [focusedGroup] : selectedGroups), [focusedGroup, selectedGroups]);
   useEffect(() => {
     const plot = plotRef.current;
     if (!plot || !plotReady || !readyRef.current) return;
@@ -791,10 +857,18 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       .plotAPI({
         background_color: MAP_COLORS[theme].background,
         duration: 0,
-        encoding: { color: colorEncoding(theme, maxRankRef.current, viewGrouped ? null : shownOverview, chosenGroup) }
+        encoding: { color: colorEncoding(theme, maxRankRef.current, viewGrouped ? null : shownOverview, chosenGroups) }
       })
       .catch((e) => console.warn('Deepscatter recolouring failed', e));
-  }, [theme, plotReady, shownOverview, viewGrouped, chosenGroup]);
+  }, [theme, plotReady, shownOverview, viewGrouped, chosenGroups]);
+
+  /** The selected groups, of the view when that is grouped and else of the whole map, and all their molecules. */
+  const selectable = viewGrouped ? untangle.state.result : shownOverview;
+  const picked = viewGrouped ? untangle.state.selected : selectedGroups;
+  const selection =
+    selectable && picked.length > 0
+      ? { groups: picked.length, molecules: picked.reduce((sum, g) => sum + selectable.groups[g].size, 0) }
+      : null;
 
   const focusTimerRef = useRef<number | undefined>(undefined);
   const focusOverviewGroup = useCallback((group: number) => {
@@ -1081,8 +1155,9 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
           <div data-ds-ui className="map-error" role="alert">
             {error === NO_GRAPHICS ? (
               <>
-                The browser's 3D graphics (WebGL) stopped working or are switched off, so the map cannot be drawn. Reloading
-                the page usually helps; if not, restart the browser.{' '}
+                The browser's 3D graphics (WebGL) stopped working or are switched off, so the map cannot be drawn. It can
+                take two minutes until the browser gives them back. If the map does not return by then, reload the page or
+                restart the browser.{' '}
                 <button type="button" className="btn" onClick={() => window.location.reload()}>
                   Reload page
                 </button>
@@ -1210,8 +1285,25 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
             overview={shownOverview !== null}
             onShow={() => {
               clearHover();
-              setPinnedGroup(-1);
               void untangle.showGroups();
+            }}
+            selection={selection}
+            onSelection={() => {
+              clearHover();
+              if (viewGrouped) void untangle.groupPart('selected');
+              else if (shownOverview && selection) {
+                const chosen = new Set(selectedGroups);
+                const { groupOf } = shownOverview;
+                void untangle.groupPicked((rank) => chosen.has(groupOf(rank)), selection.groups, selection.molecules);
+              }
+            }}
+            onPart={() => {
+              clearHover();
+              void untangle.groupPart('view');
+            }}
+            onStepBack={() => {
+              clearHover();
+              void untangle.stepBack();
             }}
             onCancel={untangle.cancel}
             onMove={(from) => {
@@ -1241,14 +1333,14 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
           />
         )}
 
-        {untangle.state.phase === 'on' && untangle.state.result && (
+        {viewGrouped && untangle.state.result && (
           <GroupsPanel
             groups={untangle.state.result.groups}
-            pinned={untangle.state.pinned}
+            selected={untangle.state.selected}
             loading={untangle.state.result.details === 'loading'}
             lookupSmiles={lookupSmiles}
             onFocus={untangle.focusGroup}
-            onPin={untangle.pinGroup}
+            onSelect={untangle.selectGroups}
           />
         )}
 
@@ -1257,10 +1349,10 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
             overview={colorSwitch || true}
             apart={shownOverview.apart}
             groups={shownOverview.groups}
-            pinned={pinnedGroup}
+            selected={selectedGroups}
             lookupSmiles={lookupSmiles}
             onFocus={focusOverviewGroup}
-            onPin={setPinnedGroup}
+            onSelect={setSelectedGroups}
           />
         )}
 

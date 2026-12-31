@@ -18,6 +18,7 @@ type Renderer = {
   width: number;
   height: number;
   zoom?: {
+    zoom_to_bbox(box: Bounds, ms: number, margin: number): void;
     transform: { k: number; x: number; y: number };
     scales(): { x_: (v: number) => number; y_: (v: number) => number };
     current_corners(): Bounds | undefined;
@@ -38,6 +39,9 @@ export type MapView = {
 
 const ordered = ([a, b]: [number, number]): [number, number] => (a <= b ? [a, b] : [b, a]);
 
+/** Factor and offset of a scale. */
+const linear = (scale: (v: number) => number): [number, number] => [scale(1) - scale(0), scale(0)];
+
 export function readMapView(plot: unknown): MapView | null {
   const renderer = (plot as { _renderer?: Renderer } | null)?._renderer;
   const zoom = renderer?.zoom;
@@ -48,10 +52,67 @@ export function readMapView(plot: unknown): MapView | null {
   return { toX: x_, toY: y_, k, tx: x, ty: y, bounds: { x: ordered(corners.x), y: ordered(corners.y) }, maxIx: renderer.max_ix };
 }
 
+const still = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** Bring an area of the map into view. */
+export function flyTo(plot: unknown, bounds: Bounds, ms = 800) {
+  (plot as { _renderer?: Renderer } | null)?._renderer?.zoom?.zoom_to_bbox(bounds, still() ? 0 : ms, 1);
+}
+
+/** The dots should fill at least this share of the free area, along one side, and this share of them be in it. */
+const FILLED = 0.5;
+const VISIBLE = 0.9;
+/** Free space around them. */
+const MARGIN = 1.25;
+
+/**
+ * The view that shows the dots at ``places`` well, in the area that the legend on the left and the
+ * button bar at the bottom leave free. Null when the present view does already.
+ */
+export function viewOf(plot: unknown, host: HTMLElement, places: Float32Array): Bounds | null {
+  const view = readMapView(plot);
+  const n = places.length / 2;
+  if (!view || n === 0) return null;
+  const { width, height, left, bottom } = host.getBoundingClientRect();
+  const legend = host.querySelector('.groups-panel')?.getBoundingClientRect();
+  const bar = host.querySelector('.untangle-panel')?.getBoundingClientRect();
+  // On a small screen they can take up most of it; then there is no free side.
+  const covered = (part: number) => (part > 0.5 ? 0 : Math.max(0, part));
+  const x0 = legend ? covered((legend.right - left) / width) : 0;
+  const y1 = 1 - (bar ? covered((bottom - bar.top) / height) : 0);
+  const free = { x: [x0, 1], y: [0, y1] } as const;
+
+  /** Of the dots along one side of the screen, as shares of it: where the middle 96 % begin and end. */
+  const along = (axis: 0 | 1) => {
+    const [a, b] = linear(axis ? view.toY : view.toX);
+    const all = Float64Array.from({ length: n }, (_, i) => (a * places[2 * i + axis] + b) / (axis ? height : width)).sort();
+    return [all[Math.floor(0.02 * n)], all[Math.ceil(0.98 * n) - 1]];
+  };
+  const dots = { x: along(0), y: along(1) };
+  const size = (of: { x: readonly number[]; y: readonly number[] }, axis: 'x' | 'y') => of[axis][1] - of[axis][0];
+  const fills = Math.max(size(dots, 'x') / size(free, 'x'), size(dots, 'y') / size(free, 'y'));
+  if (fills === 0) return null;
+  let visible = 0;
+  const [[ax, bx], [ay, by]] = [linear(view.toX), linear(view.toY)];
+  for (let i = 0; i < n; i++) {
+    const [x, y] = [(ax * places[2 * i] + bx) / width, (ay * places[2 * i + 1] + by) / height];
+    visible += Number(x >= x0 && x <= 1 && y >= 0 && y <= y1);
+  }
+  if (fills >= FILLED && visible >= VISIBLE * n) return null;
+
+  /** From the present view to the new one, both sides alike. */
+  const zoom = fills * MARGIN;
+  const side = (axis: 'x' | 'y', [a, b]: [number, number], length: number): [number, number] => {
+    const from = (dots[axis][0] + dots[axis][1]) / 2 - (zoom * (free[axis][0] + free[axis][1])) / 2;
+    return ordered([(from * length - b) / a, ((from + zoom) * length - b) / a]);
+  };
+  return { x: side('x', [ax, bx], width), y: side('y', [ay, by], height) };
+}
+
 export type OverlayPoints = {
-  /** Map positions. */
+  /** Positions at the start: those on the map, or those in the step before. */
   from: Float32Array;
-  /** Rearranged positions; the map positions until ``setTargets``. */
+  /** Rearranged positions; those at the start until a layout has begun. */
   to: Float32Array;
   /** CSS colour per group. */
   colors: string[];
@@ -96,8 +157,6 @@ const FOLLOW_MS = 60;
 const WAITING = 0.35;
 const TRAIL_OPACITY = 0.4;
 
-/** Factor and offset of a scale. */
-const linear = (scale: (v: number) => number): [number, number] => [scale(1) - scale(0), scale(0)];
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 const ease = (t: number) => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2);
@@ -109,7 +168,7 @@ export class UntangleOverlay {
   /** The layer has the current ``to`` places. */
   private uploaded = false;
   private points: OverlayPoints | null = null;
-  /** Place in the whole movement: 0 = map positions, 1 = rearranged. */
+  /** Place in the whole movement: 0 = positions at the start, 1 = rearranged. */
   private t = 0;
   /** For each step (one large group, or all others): how far it has moved, and how visible its trails are. */
   private moved: number[] = [];
@@ -119,15 +178,15 @@ export class UntangleOverlay {
   private goal: Float32Array | null = null;
   private running = false;
   private alpha = 1;
-  /** Whether to draw trails from the places on the map. */
+  /** Whether to draw trails from the positions at the start. */
   private trails = false;
   private hovered = -1;
-  /** Group of the card under the pointer, and the group the user clicked; -1 for none. */
+  /** Group of the card under the pointer, or -1, and the groups the user selected. */
   private card = -1;
-  private pinned = -1;
-  /** Group that stands out now, and the one that will once the pointer has stayed. */
-  private focused = -1;
-  private next = { group: -1, since: 0 };
+  private selected: number[] = [];
+  /** Groups that stand out now, and those that will once the pointer has stayed. */
+  private focused: number[] = [];
+  private next = { groups: [] as number[], since: 0 };
   /** Members of each group, and how far each stands out (0 to 1). */
   private members: number[][] = [];
   private emphasis: number[] = [];
@@ -147,8 +206,8 @@ export class UntangleOverlay {
     host.appendChild(this.canvas);
   }
 
-  /** Draw new points at their map positions. */
-  show(points: OverlayPoints) {
+  /** Draw new points, at the place ``t`` in their movement. */
+  show(points: OverlayPoints, t = 0) {
     this.points = points;
     this.motion = null;
     this.goal = null;
@@ -156,14 +215,14 @@ export class UntangleOverlay {
     this.alpha = 1;
     this.hovered = -1;
     this.card = -1;
-    // A group that is kept stands out at once, so that nothing flickers when only details have changed.
-    this.focused = this.pinned;
-    this.next = { group: this.pinned, since: 0 };
+    // Selected groups stand out at once, so that nothing flickers when only details have changed.
+    this.focused = this.selected;
+    this.next = { groups: this.selected, since: 0 };
     this.members = points.colors.map(() => []);
     points.group.forEach((g, i) => this.members[g].push(i));
-    this.emphasis = points.colors.map((_, g) => Number(g === this.pinned));
+    this.emphasis = points.colors.map((_, g) => Number(this.selected.includes(g)));
     this.prepareLayer();
-    this.setProgress(0);
+    this.setProgress(t);
     this.drawn = '';
     if (!this.frame) this.frame = requestAnimationFrame(this.tick);
   }
@@ -210,15 +269,13 @@ export class UntangleOverlay {
     if (!this.points) return;
     if (!this.running) {
       // Start from where the dots are drawn now.
-      const { from, to, group } = this.points;
-      const now = to.map((v, a) => mix(from[a], v, this.moved[Math.min(group[a >> 1], ONE_BY_ONE)]));
-      this.points = { ...this.points, to: now };
+      this.points = { ...this.points, to: this.places() };
       this.uploaded = false;
       this.scrubTo(1);
     }
     this.goal = places;
     this.running = !done;
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (still()) {
       if (done) this.points = { ...this.points, to: places };
       this.uploaded = false;
       this.goal = null;
@@ -226,14 +283,29 @@ export class UntangleOverlay {
     }
   }
 
+  /** Where the dots are drawn now. */
+  places(): Float32Array {
+    const { from, to, group } = this.points!;
+    return to.map((v, a) => mix(from[a], v, this.moved[Math.min(group[a >> 1], ONE_BY_ONE)]));
+  }
+
+  /** Stay where the dots are drawn now, whatever they were heading for. Returns the rearranged positions and the place in the movement. */
+  halt(): { to: Float32Array; t: number } {
+    this.motion?.done();
+    this.motion = null;
+    this.goal = null;
+    this.running = false;
+    return { to: this.points!.to, t: this.t };
+  }
+
   /** Make the group of a card under the pointer stand out; -1 clears. */
   focus(group: number) {
     this.card = group;
   }
 
-  /** Keep one group standing out; -1 clears. */
-  pin(group: number) {
-    this.pinned = group;
+  /** Keep these groups standing out. */
+  select(groups: number[]) {
+    this.selected = groups;
   }
 
   /** Dots are on their way, so none can be pointed at. */
@@ -246,12 +318,12 @@ export class UntangleOverlay {
     return this.points?.group[i] ?? -1;
   }
 
-  /** Move to the rearranged (1) or the map (0) positions. */
+  /** Move to the rearranged positions (1) or those at the start (0). */
   moveTo(target: 0 | 1): Promise<void> {
     this.motion?.done();
     this.goal = null;
     this.running = false;
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (still()) {
       this.scrubTo(target);
       return Promise.resolve();
     }
@@ -394,16 +466,15 @@ export class UntangleOverlay {
   }
 
   private updateFocus(now: number) {
-    let group = this.card;
-    if (group < 0) group = this.pinned;
-    if (group < 0 && this.hovered >= 0) group = this.points!.group[this.hovered];
-    if (group !== this.next.group) this.next = { group, since: now };
-    if (now - this.next.since >= DWELL_MS) this.focused = group;
+    let groups = this.card < 0 ? this.selected : [this.card];
+    if (groups.length === 0 && this.hovered >= 0) groups = [this.points!.group[this.hovered]];
+    if (groups.join() !== this.next.groups.join()) this.next = { groups, since: now };
+    if (now - this.next.since >= DWELL_MS) this.focused = groups;
     const change = Math.min(1, (now - this.lastTick) / FOCUS_MS);
     this.lastTick = now;
-    const related = this.points!.similar[this.focused] ?? [];
+    const related = (this.focused.length === 1 && this.points!.similar[this.focused[0]]) || [];
     this.emphasis = this.emphasis.map((e, g) => {
-      const goal = g === this.focused ? 1 : related.includes(g) ? RELATED : 0;
+      const goal = this.focused.includes(g) ? 1 : related.includes(g) ? RELATED : 0;
       return e + Math.min(change, Math.max(-change, goal - e));
     });
   }

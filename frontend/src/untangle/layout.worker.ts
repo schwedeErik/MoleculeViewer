@@ -3,7 +3,8 @@ import { bySize, describe, findGroups, groupPairs, joinSmall, type Groups } from
 import { GpuArranger } from './gpuArranger';
 import { GpuGroups, mutualLinks } from './gpuGroups';
 import { GpuSearch } from './gpuNeighbours';
-import { Arranger, BALANCED, moved, neighboursShown, overallShown, pullsFor, type Goals, type Layout } from './layout';
+import { cutOut } from './cut';
+import { Arranger, BALANCED, moved, neighboursShown, overallShown, pullsFor, type Goals, type Layout, type Stopped } from './layout';
 import { EXACT, alone, linksOf, nearest, type Answer, type Links, type Neighbours, type Team } from './neighbours';
 import type { HelperReply, HelperRequest } from './neighbours.worker';
 
@@ -25,20 +26,29 @@ const KEEP_HELP = 20_000;
 type View = { n: number; dims: number; vec: Int8Array; xy: Float32Array; /** Of the view, in map units. */ width: number };
 
 export type WorkerRequest =
-  /** One of these three at a time: end the worker to start another one before the answer. */
+  /** One of these four at a time: end the worker to start another one before the answer. */
   | ({ id: number; type: 'groups' } & View)
+  /**
+   * A step into a part of the molecules of the last ``groups`` or ``details`` request, given by their numbers there,
+   * while all of them are drawn at ``places``; answered with the vectors of the first ``most`` of the part.
+   */
+  | { id: number; type: 'cut'; part: Int32Array; most: number; places: Float32Array }
+  /** Which further molecules belong to the part of the last ``cut`` request? */
+  | { id: number; type: 'sort'; n: number; vec: Int8Array }
   /** Only the groups, by pairs of similar molecules that are known already, two and two, each pair once. */
   | { id: number; type: 'pairs'; n: number; pairs: Int32Array }
   /** The rest for the groups of the last ``pairs`` request; answered like ``groups``. */
   | ({ id: number; type: 'details' } & View)
-  /** Rearrange the molecules of the last ``groups`` or ``details`` request, from the map or from where it was stopped. */
-  | { id: number; type: 'move'; from: 'map' | 'here'; goals: Goals }
+  /** Rearrange the molecules of the last ``groups`` or ``details`` request, from their places in it or from where it was stopped. */
+  | { id: number; type: 'move'; from: Stopped | null; goals: Goals }
   /** Change the goals of the running layout. */
   | { id: number; type: 'weigh'; goals: Goals }
   /** Let the dots settle and send the last ``MoveReply``. */
   | { id: number; type: 'stop' }
   /** Stop without an answer. */
-  | { id: number; type: 'cancel' };
+  | { id: number; type: 'cancel' }
+  /** The same, and give the graphics card back: the next request may come much later. */
+  | { id: number; type: 'rest' };
 
 /**
  * How well the goals are met, from 0 to 1: true neighbours that are also nearest dots, random
@@ -61,6 +71,10 @@ export type PairsReply = {
   of: Int32Array;
   sizes: number[];
 };
+/** To a ``cut`` request. */
+export type CutReply = { id: number; type: 'cut'; dims: number; vec: Int8Array };
+/** To a ``sort`` request: a place for each molecule next to a similar one, NaN for those that do not belong to the part. */
+export type SortReply = { id: number; type: 'sort'; places: Float32Array };
 /** Sent after every round, and once more when the dots have settled. */
 export type MoveReply = {
   id: number;
@@ -68,20 +82,25 @@ export type MoveReply = {
   xy: Float32Array;
   rounds: number;
   done: boolean;
-  /** What the map shows, and the layout now; not measured every round. */
-  shares: { map: Shown; now: Shown } | null;
+  /** What the places before the first round show, and the layout now; not measured every round. */
+  shares: { before: Shown; now: Shown } | null;
 };
 /** Sent on the way to a ``GroupsReply``: all neighbours are known, the groups come next. */
 export type ProgressReply = { id: number; type: 'progress' };
-export type WorkerReply = GroupsReply | PairsReply | ProgressReply | MoveReply | { id: number; type: 'error'; error: string };
+export type WorkerReply = GroupsReply | PairsReply | ProgressReply | CutReply | SortReply | MoveReply | { id: number; type: 'error'; error: string };
 
 let last: {
-  start: (goals: Goals) => Layout;
+  n: number;
+  dims: number;
+  vec: Int8Array;
+  start: (goals: Goals, from?: Stopped) => Layout;
   shown: (xy: Float32Array) => Shown;
-  /** Places on the map. */
-  from: Float32Array;
+  /** Places before the first round. */
+  home: Float32Array;
   /** Measured when it is needed first. */
-  onMap: Shown | null;
+  before: Shown | null;
+  /** For the part of the last ``cut`` request. */
+  sort: ReturnType<typeof cutOut> | null;
   /** Null until the first ``move``. */
   arranger: Layout | null;
   goals: Goals;
@@ -175,11 +194,11 @@ async function onCard(n: number, links: () => Links): Promise<Int32Array | null>
 }
 
 function report(id: number, xy: Float32Array, done: boolean) {
-  const { shown, from } = last!;
+  const { shown, home } = last!;
   const { rounds } = last!.arranger!;
   const start = performance.now();
   const count = done || (rounds % COUNT_EVERY === 0 && start > countAfter);
-  const shares = count ? { map: (last!.onMap ??= shown(from)), now: shown(xy) } : null;
+  const shares = count ? { before: (last!.before ??= shown(home)), now: shown(xy) } : null;
   if (count) countAfter = performance.now() + (performance.now() - start) / COUNT_SHARE;
   send({ id, type: 'move', xy, rounds, done, shares }, [xy.buffer]);
 }
@@ -206,12 +225,12 @@ function round(id: number) {
   timer = self.setTimeout(() => void attempt(id, () => round(id)), pause);
 }
 
-/** Start the layout from the map. */
-function begin() {
+/** Start the layout. */
+function begin(from?: Stopped) {
   last!.arranger?.destroy();
   last!.arranger = null;
-  last!.arranger = last!.start(last!.goals);
-  end = MAX_ROUNDS;
+  last!.arranger = last!.start(last!.goals, from);
+  end = last!.arranger.rounds + MAX_ROUNDS;
 }
 
 async function answer(request: WorkerRequest) {
@@ -233,9 +252,9 @@ async function answer(request: WorkerRequest) {
     grouped = { pairs, of };
     send({ id, type: 'pairs', of, sizes });
   } else if (request.type === 'groups' || request.type === 'details') {
+    const { n, dims, vec, xy, width } = request;
     last?.arranger?.destroy();
     last = null;
-    const { n, dims, vec, xy, width } = request;
     const known = request.type === 'details' ? grouped : null;
     grouped = null;
     if (request.type === 'details' && known?.of.length !== n) throw new Error('these molecules were not grouped yet');
@@ -247,18 +266,18 @@ async function answer(request: WorkerRequest) {
       overall: overall(places),
       moved: moved(xy, places) / width
     });
-    const start = (goals: Goals) => {
+    const start = (goals: Goals, from?: Stopped) => {
       if (useGpu) {
         try {
-          return new GpuArranger(neighbours, vec, dims, xy, pullsFor(goals));
+          return new GpuArranger(neighbours, vec, dims, xy, pullsFor(goals), from);
         } catch (e) {
           console.warn('Rearranging without the graphics card', e);
           useGpu = false;
         }
       }
-      return new Arranger(neighbours, vec, dims, xy, pullsFor(goals));
+      return new Arranger(neighbours, vec, dims, xy, pullsFor(goals), from);
     };
-    last = { start, shown, from: xy, onMap: null, arranger: null, goals: BALANCED };
+    last = { n, dims, vec, start, shown, home: xy, before: null, sort: null, arranger: null, goals: BALANCED };
     let groups: Groups;
     if (known) {
       joinSmall(known.of, neighbours);
@@ -268,10 +287,27 @@ async function answer(request: WorkerRequest) {
       groups = of ? describe(of, vec, dims) : findGroups(neighbours, vec, dims);
     }
     send({ id, type: 'groups', groups, neighbours: neighbours.index, k: neighbours.k });
-  } else if (request.type === 'cancel') {
-    // Gives the memory of the graphics card back; the next layout starts from the map.
+  } else if (request.type === 'cancel' || request.type === 'rest') {
+    // Gives the memory of the graphics card back.
     last?.arranger?.destroy();
     if (last) last.arranger = null;
+    if (request.type === 'cancel') return;
+    search?.destroy();
+    grouper?.destroy();
+    search = grouper = null;
+    dismiss();
+  } else if (request.type === 'cut') {
+    if (!last) throw new Error('these molecules were not grouped yet');
+    const { n, dims, vec } = last;
+    last.sort = cutOut(vec, n, dims, request.part, request.places);
+    const part = request.part.subarray(0, request.most);
+    const own = new Int8Array(part.length * dims);
+    part.forEach((i, p) => own.set(vec.subarray(i * dims, (i + 1) * dims), p * dims));
+    send({ id, type: 'cut', dims, vec: own }, [own.buffer]);
+  } else if (request.type === 'sort') {
+    if (!last?.sort) throw new Error('no part was chosen yet');
+    const places = last.sort(request.vec, request.n);
+    send({ id, type: 'sort', places }, [places.buffer]);
   } else {
     if (!last) throw new Error('nothing to rearrange yet');
     if (request.type === 'stop') {
@@ -279,7 +315,7 @@ async function answer(request: WorkerRequest) {
       return;
     }
     last.goals = request.goals;
-    if (request.from === 'map' || !last.arranger) begin();
+    if (!request.from || !last.arranger) begin(request.from ?? undefined);
     end = last.arranger!.rounds + MAX_ROUNDS;
     round(id);
   }

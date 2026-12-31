@@ -155,6 +155,9 @@ export interface Layout {
   destroy(): void;
 }
 
+/** Where a layout goes on: the places in map coordinates, and the rounds that led there. */
+export type Stopped = { places: Float32Array; rounds: number };
+
 /** The layout on the processor. The same input always gives the same places. */
 export class Arranger implements Layout {
   rounds = 0;
@@ -171,7 +174,7 @@ export class Arranger implements Layout {
   private readonly links: ReturnType<typeof edges>;
   private readonly middle: Int32Array;
 
-  constructor(neighbours: Neighbours, vec: Int8Array, dims: number, xy: Float32Array, private pulls: Pulls) {
+  constructor(neighbours: Neighbours, vec: Int8Array, dims: number, xy: Float32Array, private pulls: Pulls, stopped?: Stopped) {
     const n = (this.n = xy.length / 2);
     let mx = 0;
     let my = 0;
@@ -185,7 +188,8 @@ export class Arranger implements Layout {
     this.scale = startScale(n);
     this.unit = Math.sqrt(variance) / this.scale || 1;
     this.home = Float64Array.from(xy, (v, a) => (v - this.center[a % 2]) / this.unit);
-    this.pos = this.home.slice();
+    this.pos = stopped ? Float64Array.from(stopped.places, (v, a) => (v - this.center[a % 2]) / this.unit) : this.home.slice();
+    if (stopped) this.rounds = this.cooled = stopped.rounds;
     this.links = edges(neighbours, n);
     this.middle = midNear(vec, n, dims);
   }

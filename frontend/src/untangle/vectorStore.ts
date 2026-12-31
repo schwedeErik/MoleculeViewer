@@ -31,6 +31,14 @@ export type Points = {
 export type Vectors = { dims: number; vec: Int8Array };
 export type Picked = Points & Vectors;
 
+/**
+ * Molecules that are known, with their places on the map, and which of them more are looked for.
+ * ``refused`` are others that are not ``accept``ed, with theirs.
+ */
+export type AtHand = { rank: Uint32Array; xy: Float32Array; wanted: Uint8Array; refused: Map<number, [number, number]> };
+/** Gives the place each of these molecules is to be drawn at, or NaN for those that were not asked for. */
+export type Accept = (found: { n: number; rank: Uint32Array; xy: Float32Array } & Vectors) => Promise<Float32Array>;
+
 export type VectorStore = {
   /** Rough number of molecules inside ``bounds``, from the index alone. */
   estimate(bounds: Bounds): number;
@@ -40,6 +48,17 @@ export type VectorStore = {
    * the first ``limit`` molecules there, which are the dots drawn when the map shows exactly that many.
    */
   collect(bounds: Bounds, maxIx: number | null, limit: number): Promise<Picked>;
+  /**
+   * The first molecules of the load order that ``has`` accepts by their rank, up to ``limit``, from anywhere
+   * on the map. ``total`` is how many there are. A few that lie far from all others may be missing,
+   * as finding them could take the files of the whole map. Reads no more files once ``stopped``.
+   */
+  gather(has: (rank: number) => boolean, total: number, limit: number, stopped: () => boolean): Promise<Picked>;
+  /**
+   * Further molecules like some of those at hand, up to ``limit``, first ones of the load order first.
+   * Reads the files from where these are on the map, as long as many of the molecules there are ``accept``ed.
+   */
+  more(at: AtHand, accept: Accept, limit: number, stopped: () => boolean): Promise<Picked & { places: Float32Array }>;
   /** The vectors of known molecules inside ``bounds``, given by their rows in the load order, ascending. */
   vectorsOf(bounds: Bounds, ix: Uint32Array): Promise<Vectors>;
 };
@@ -72,12 +91,27 @@ type Index = {
 /** A file with ``n`` molecules inside ``box``, the first of which is row ``first`` of the load order. */
 type Node = { path: string; n: number; first: number; box: Box };
 
+/** A molecule in a file that was read. */
+type Hit = { ix: number; rows: Rows; row: number };
+
 type Rows = { n: number; ix: Uint32Array; rank: Uint32Array; x: Float32Array; y: Float32Array; vec: Int8Array };
 
 /** Files kept in memory (up to 140 kB each, 270 kB for ``vtile-v1``); 50,000 molecules can need 300. */
 const MAX_CACHED = 600;
 /** At least this many drawn dots of a ranked order are read to pick a random sample from. */
 export const POOL = 20_000;
+
+/** ``gather`` counts the molecules it has seen in this many cells along each side of the map. */
+const CELLS = 256;
+/** It looks for this share of the molecules asked for, and for the rest only while it has read fewer files than this (up to 140 kB each). */
+const MOST = 0.9;
+const CHEAP = 200;
+/** ``more`` reads files in which at least this share of the molecules is expected to be accepted, and when there are no more of them this. */
+const WORTH = [0.1, 0.02];
+/** It reads this many files at first, to learn from them. */
+const FIRST = 12;
+/** The most by which the rows read grow from one step to the next, so that each step can learn from the last. */
+const GROWTH = 4;
 
 function decode(raw: Uint8Array, { dims, bits }: Index, url: string): Rows {
   const magic = String.fromCharCode(raw[0], raw[1], raw[2], raw[3]);
@@ -120,6 +154,24 @@ export function overlap([x0, y0, x1, y1]: Box, b: Bounds): number {
   return w < 0 || h < 0 ? -1 : (w * h) / ((x1 - x0) * (y1 - y0));
 }
 
+/** For each corner of the cells: how many molecules lie in the cells left of and below it. */
+function sums(cells: Float64Array): Float64Array {
+  const side = CELLS + 1;
+  const out = new Float64Array(side * side);
+  for (let i = 0; i < CELLS; i++) {
+    for (let j = 0; j < CELLS; j++) {
+      out[(i + 1) * side + j + 1] = cells[i * CELLS + j] + out[i * side + j + 1] + out[(i + 1) * side + j] - out[i * side + j];
+    }
+  }
+  return out;
+}
+
+/** Molecules in a box of cells, from the ``sums``. */
+function inside(sums: Float64Array, [i0, j0, i1, j1]: Box): number {
+  const at = (i: number, j: number) => sums[i * (CELLS + 1) + j];
+  return at(i1, j1) - at(i0, j1) - at(i1, j0) + at(i0, j0);
+}
+
 /** Loads files by their number and keeps the ``most`` that were used last. */
 export function keeping<T>(most: number, load: (i: number) => Promise<T>): (i: number) => Promise<T> {
   const cache = new Map<number, Promise<T>>();
@@ -157,10 +209,34 @@ function nodesOf(index: Index): Node[] {
 function createStore(indexUrl: string, index: Index): VectorStore {
   const { dims, count, total = count } = index;
   const nodes = nodesOf(index);
+  /** The box around all molecules. */
+  const outer: Box = [
+    Math.min(...nodes.map(({ box }) => box[0])),
+    Math.min(...nodes.map(({ box }) => box[1])),
+    Math.max(...nodes.map(({ box }) => box[2])),
+    Math.max(...nodes.map(({ box }) => box[3]))
+  ];
+  /** Cell of a place along x (0) or y (1). */
+  const cell = (v: number, axis: 0 | 1) =>
+    Math.min(CELLS - 1, Math.max(0, Math.floor(((v - outer[axis]) / (outer[axis + 2] - outer[axis])) * CELLS)));
   const load = keeping(MAX_CACHED, async (i) => {
     const url = new URL(nodes[i].path, indexUrl).href;
     return decode(await fetchGunzip(url), index, url);
   });
+
+  /** The first ``limit`` of the molecules found, with their vectors. */
+  const take = (hits: Hit[], limit: number) => {
+    const n = Math.min(limit, hits.length);
+    const out = { n, dims, rank: new Uint32Array(n), xy: new Float32Array(2 * n), vec: new Int8Array(n * dims) };
+    for (let i = 0; i < n; i++) {
+      const { rows, row } = hits[i];
+      out.rank[i] = rows.rank[row];
+      out.xy[2 * i] = rows.x[row];
+      out.xy[2 * i + 1] = rows.y[row];
+      out.vec.set(rows.vec.subarray(row * dims, (row + 1) * dims), i * dims);
+    }
+    return out;
+  };
 
   return {
     estimate(b) {
@@ -177,7 +253,7 @@ function createStore(indexUrl: string, index: Index): VectorStore {
       const inView = nodes.map(({ first, box }, i) => ({ i, first, box })).filter(({ box }) => overlap(box, b) >= 0);
       const todo = inView.filter(({ first }) => first <= maxIx).sort((p, q) => p.first - q.first);
       let hidden = todo.length < inView.length;
-      let hits: { ix: number; rows: Rows; row: number }[] = [];
+      let hits: Hit[] = [];
       let next = 0;
       let target = 0; // read every node whose rows start at or before this index
       for (;;) {
@@ -211,26 +287,134 @@ function createStore(indexUrl: string, index: Index): VectorStore {
         const drawn = hits.slice(0, enough).map((hit) => ({ hit, lot: lot(hit.rows.rank[hit.row]) }));
         hits = drawn.sort((p, q) => p.lot - q.lot).map(({ hit }) => hit);
       }
-      const n = Math.min(limit, hits.length);
-      const out: Picked = {
-        n,
-        dims,
-        rank: new Uint32Array(n),
-        xy: new Float32Array(2 * n),
-        vec: new Int8Array(n * dims),
-        complete,
-        whole: all && !hidden && count === total,
-        top,
-        partly
-      };
-      for (let i = 0; i < n; i++) {
-        const { rows, row } = hits[i];
-        out.rank[i] = rows.rank[row];
-        out.xy[2 * i] = rows.x[row];
-        out.xy[2 * i + 1] = rows.y[row];
-        out.vec.set(rows.vec.subarray(row * dims, (row + 1) * dims), i * dims);
+      return { ...take(hits, limit), complete, whole: all && !hidden && count === total, top, partly };
+    },
+
+    async gather(has, wanted, limit, stopped) {
+      let unread = nodes.map((node, i) => ({ ...node, i })).sort((p, q) => p.first - q.first);
+      const hits: Hit[] = [];
+      let files = 0;
+      /** Molecules seen so far in each cell, and those of them that were asked for. */
+      const seen = new Float64Array(CELLS * CELLS);
+      const right = new Float64Array(CELLS * CELLS);
+      while (unread.length > 0 && hits.length < wanted && !stopped()) {
+        const most = hits.length >= MOST * wanted;
+        if (most && (wanted > limit || files >= CHEAP)) break;
+        // Where many of the molecules read so far were asked for, more of them can be expected.
+        const [allSeen, allRight] = [sums(seen), sums(right)];
+        const best = unread
+          .map((node) => {
+            const [x0, y0, x1, y1] = node.box;
+            const cells: Box = [cell(x0, 0), cell(y0, 1), cell(x1, 0) + 1, cell(y1, 1) + 1];
+            return { node, share: inside(allRight, cells) / (inside(allSeen, cells) + 1) };
+          })
+          .sort((p, q) => q.share - p.share);
+        let batch: Set<(typeof unread)[number]>;
+        if (most) {
+          batch = new Set(best.slice(0, CHEAP - files).map(({ node }) => node));
+        } else {
+          // The fewest files that should have all that is missing.
+          let missing = hits.length > 0 ? MOST * wanted - hits.length : Infinity;
+          const chosen = new Set<(typeof unread)[number]>();
+          for (const { node, share } of best) {
+            if (missing <= 0) break;
+            chosen.add(node);
+            missing -= share * node.n;
+          }
+          const todo = unread.filter((node) => chosen.has(node));
+          // All rows before the first of them are known, except in places that hold hardly any.
+          const known = todo[0].first;
+          const found = hits.reduce((sum, { ix }) => sum + Number(ix < known), 0);
+          if (found >= limit) break;
+          const target = known * Math.min(GROWTH, found >= 20 ? (limit / found) * 1.1 : GROWTH);
+          batch = new Set(todo.filter(({ first }) => first <= target));
+        }
+        unread = unread.filter((node) => !batch.has(node));
+        files += batch.size;
+        for (const rows of await Promise.all([...batch].map(({ i }) => load(i)))) {
+          for (let row = 0; row < rows.n; row++) {
+            const at = cell(rows.x[row], 0) * CELLS + cell(rows.y[row], 1);
+            seen[at]++;
+            if (!has(rows.rank[row])) continue;
+            right[at]++;
+            hits.push({ ix: rows.ix[row], rows, row });
+          }
+        }
       }
-      return out;
+      hits.sort((p, q) => p.ix - q.ix);
+      const complete = hits.length <= limit;
+      return {
+        ...take(hits, limit),
+        complete,
+        whole: hits.length === wanted && complete,
+        top: index.order === 'ranked' && !complete,
+        partly: false
+      };
+    },
+
+    async more({ rank, xy, wanted, refused }, accept, limit, stopped) {
+      let unread = nodes.map((node, i) => ({ ...node, i })).sort((p, q) => p.first - q.first);
+      const known = new Set(rank);
+      const hits: (Hit & { x: number; y: number })[] = [];
+      let files = 0;
+      let complete = count === total;
+      const seen = new Float64Array(CELLS * CELLS);
+      const right = new Float64Array(CELLS * CELLS);
+      for (let i = 0; i < rank.length; i++) {
+        const at = cell(xy[2 * i], 0) * CELLS + cell(xy[2 * i + 1], 1);
+        seen[at]++;
+        right[at] += wanted[i];
+      }
+      for (const [x, y] of refused.values()) seen[cell(x, 0) * CELLS + cell(y, 1)]++;
+      for (let most = FIRST; hits.length < limit && !stopped(); most *= GROWTH) {
+        const [allSeen, allRight] = [sums(seen), sums(right)];
+        /** Share of the molecules in and near a file that were accepted, those in it counting more. */
+        const share = ({ box: [x0, y0, x1, y1] }: Node) => {
+          const [i0, j0, i1, j1] = [cell(x0, 0), cell(y0, 1), cell(x1, 0) + 1, cell(y1, 1) + 1];
+          const [w, h] = [i1 - i0, j1 - j0];
+          const around: Box = [Math.max(0, i0 - w), Math.max(0, j0 - h), Math.min(CELLS, i1 + w), Math.min(CELLS, j1 + h)];
+          const nearby = inside(allRight, around) / (inside(allSeen, around) || 1);
+          return (inside(allRight, [i0, j0, i1, j1]) + nearby) / (inside(allSeen, [i0, j0, i1, j1]) + 1);
+        };
+        const rated = unread.map((node) => ({ node, share: share(node) }));
+        const worth = WORTH.map((least) => rated.filter((file) => file.share >= least)).find((some) => some.length > 0);
+        if (!worth) break;
+        if (files >= CHEAP) {
+          complete = false;
+          break;
+        }
+        // The first files of the load order hold a sample of all places, the later ones all of a small area.
+        const batch = new Set<Node & { i: number }>();
+        let missing = 1.1 * (limit - hits.length);
+        for (const { node, share } of worth) {
+          if (missing <= 0 || batch.size >= Math.min(most, CHEAP - files)) break;
+          batch.add(node);
+          missing -= share * node.n;
+        }
+        unread = unread.filter((node) => !batch.has(node));
+        files += batch.size;
+        const found: Hit[] = [];
+        for (const rows of await Promise.all([...batch].map(({ i }) => load(i)))) {
+          for (let row = 0; row < rows.n; row++) {
+            const rank = rows.rank[row];
+            if (!known.has(rank) && !refused.has(rank)) found.push({ ix: rows.ix[row], rows, row });
+          }
+        }
+        if (stopped()) break;
+        const places = await accept(take(found, found.length));
+        found.forEach((hit, a) => {
+          const at = cell(hit.rows.x[hit.row], 0) * CELLS + cell(hit.rows.y[hit.row], 1);
+          seen[at]++;
+          if (Number.isNaN(places[2 * a])) return;
+          right[at]++;
+          hits.push({ ...hit, x: places[2 * a], y: places[2 * a + 1] });
+        });
+      }
+      hits.sort((p, q) => p.ix - q.ix);
+      const picked = take(hits, limit);
+      complete &&= hits.length <= limit;
+      const places = Float32Array.from({ length: 2 * picked.n }, (_, a) => (a % 2 ? hits[a >> 1].y : hits[a >> 1].x));
+      return { ...picked, places, complete, whole: complete, top: false, partly: false };
     },
 
     async vectorsOf(b, ix) {
