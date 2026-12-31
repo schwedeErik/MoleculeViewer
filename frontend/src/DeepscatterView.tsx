@@ -5,6 +5,7 @@ import {
   DEFAULT_LOD_LEVEL,
   LOD_STEP_COUNT,
   clampLodLevel,
+  lodLevelFromBudget,
   maxPointsForLodLevel
 } from './deepscatterLod';
 import { installDeepscatterBigIntFix } from './deepscatterBigIntFix';
@@ -973,7 +974,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
             min={1}
             max={LOD_STEP_COUNT}
             step={1}
-            value={lodLevel}
+            value={exact ? lodLevelFromBudget(groupLimit) : lodLevel}
             onChange={(e) => {
               setExact(false);
               setLodLevel(clampLodLevel(Number(e.target.value)));
