@@ -847,7 +847,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   // Recolour the map when the theme or what the colours mean changes, or a group is to stand out.
   // Under the groups of a single view it goes back to the rank (or to one colour): two sets of
   // groups would mix.
-  const viewGrouped = untangle.state.phase === 'on';
+  const viewGrouped = untangle.state.depth > 0;
   const chosenGroups = useMemo(() => (focusedGroup >= 0 ? [focusedGroup] : selectedGroups), [focusedGroup, selectedGroups]);
   useEffect(() => {
     const plot = plotRef.current;
@@ -1290,12 +1290,20 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
             selection={selection}
             onSelection={() => {
               clearHover();
-              if (viewGrouped) void untangle.groupSelected();
+              if (viewGrouped) void untangle.groupPart('selected');
               else if (shownOverview && selection) {
                 const chosen = new Set(selectedGroups);
                 const { groupOf } = shownOverview;
                 void untangle.groupPicked((rank) => chosen.has(groupOf(rank)), selection.groups, selection.molecules);
               }
+            }}
+            onPart={() => {
+              clearHover();
+              void untangle.groupPart('view');
+            }}
+            onStepBack={() => {
+              clearHover();
+              void untangle.stepBack();
             }}
             onCancel={untangle.cancel}
             onMove={(from) => {
@@ -1325,7 +1333,7 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
           />
         )}
 
-        {untangle.state.phase === 'on' && untangle.state.result && (
+        {viewGrouped && untangle.state.result && (
           <GroupsPanel
             groups={untangle.state.result.groups}
             selected={untangle.state.selected}

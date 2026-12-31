@@ -862,6 +862,11 @@ input[type='checkbox'] {
   opacity: 0.12;
 }
 
+/* After a step the dots are no longer where the map has them. */
+.map-area[data-untangled='apart'] #container-for-webgl-canvas {
+  opacity: 0;
+}
+
 .map-area[data-untangled] #deepscatter-svg circle {
   display: none;
 }
@@ -1081,7 +1086,7 @@ input[type='checkbox'] {
   }
 
   /* It has a second row then. */
-  .map-area[data-untangled='moved'] .detail-panel {
+  .map-area:is([data-untangled='moved'], [data-untangled='apart']) .detail-panel {
     max-height: calc(100% - 156px);
   }
 }

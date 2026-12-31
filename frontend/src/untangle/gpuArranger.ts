@@ -11,7 +11,7 @@
  * at larger ones the farther away they are.
  */
 import { EVERYWHERE, openGpu, programs, texture } from './gpu';
-import { MIDDLE, edges, midNear, startScale, type Layout, type Pulls } from './layout';
+import { MIDDLE, edges, midNear, startScale, type Layout, type Pulls, type Stopped } from './layout';
 import type { Neighbours } from './neighbours';
 
 /** Share of its speed that a dot keeps from one round to the next, in the first rounds and later. */
@@ -185,7 +185,7 @@ export class GpuArranger implements Layout {
   private reach = 0;
 
   /** Throws when the browser cannot provide it. */
-  constructor(neighbours: Neighbours, vec: Int8Array, dims: number, xy: Float32Array, private pulls: Pulls) {
+  constructor(neighbours: Neighbours, vec: Int8Array, dims: number, xy: Float32Array, private pulls: Pulls, stopped?: Stopped) {
     const n = (this.n = xy.length / 2);
     let mx = 0;
     let my = 0;
@@ -235,11 +235,14 @@ export class GpuArranger implements Layout {
     const home = new Float32Array(4 * w * h);
     const start = new Float32Array(4 * w * h);
     for (let i = 0; i < n; i++) {
-      home[4 * i] = start[4 * i] = (xy[2 * i] - mx) / this.unit;
-      home[4 * i + 1] = start[4 * i + 1] = (xy[2 * i + 1] - my) / this.unit;
+      home[4 * i] = (xy[2 * i] - mx) / this.unit;
+      home[4 * i + 1] = (xy[2 * i + 1] - my) / this.unit;
+      start[4 * i] = stopped ? (stopped.places[2 * i] - mx) / this.unit : home[4 * i];
+      start[4 * i + 1] = stopped ? (stopped.places[2 * i + 1] - my) / this.unit : home[4 * i + 1];
       home[4 * i + 2] = first[i];
       home[4 * i + 3] = first[i + 1] - first[i];
     }
+    if (stopped) this.rounds = stopped.rounds;
     this.read = start;
     this.measureReach();
     this.home = texture(gl, gl.RGBA32F, w, h, { format: gl.RGBA, type: gl.FLOAT, data: home });

@@ -429,6 +429,38 @@ export function between(vec: Int8Array, n: number, dims: number): (i: number, j:
   return (i, j) => vectors.distance(i, j);
 }
 
+/** Calls ``each`` for every one of the ``m`` molecules ``more`` with the numbers of the ``k`` most similar to it among the ``n`` in ``vec``, closest first. */
+export function nearestAmong(
+  vec: Int8Array,
+  n: number,
+  more: Int8Array,
+  m: number,
+  dims: number,
+  k: number,
+  each: (q: number, ids: Int32Array) => void
+) {
+  const all = new Int8Array((n + m) * dims);
+  all.set(vec);
+  all.set(more, n * dims);
+  const vectors = new Vectors(pack(all, n + m, dims));
+  const dist = new Float64Array(k);
+  const ids = new Int32Array(k);
+  for (let q = 0; q < m; q++) {
+    let size = 0;
+    for (let r = 0; r < n; r += BATCH) {
+      const count = Math.min(BATCH, n - r);
+      const far = size < k ? FAR : dist[k - 1];
+      for (let c = 0; c < count; c++) vectors.ids[c] = r + c;
+      vectors.toListed(n + q, count, far);
+      for (let c = 0; c < count; c++) {
+        const d = vectors.results[c];
+        if (size < k || d < dist[k - 1]) size = insert(dist, ids, size, d, r + c);
+      }
+    }
+    each(q, ids.subarray(0, size));
+  }
+}
+
 /** A team of one, on the current thread. */
 export function alone(): Team {
   const member = new Member();
