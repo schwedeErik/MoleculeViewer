@@ -10,7 +10,7 @@ import {
 import { installDeepscatterBigIntFix } from './deepscatterBigIntFix';
 import { isViewMoving, resizePlot } from './deepscatterResize';
 import { SmilesStructure } from './SmilesStructure';
-import { compactTileProxy } from './compactTiles';
+import { compactTileProxy, groupNames } from './compactTiles';
 import { loadSmilesStore, type SmilesStore } from './smilesStore';
 import { useAppStore } from './store';
 import { MAP_COLORS, RANK_SCALE, rankGradient, useTheme, type Theme } from './theme';
@@ -23,6 +23,7 @@ import {
 import { coreBounds, loadRootTile } from './DatasetPreview';
 import type { DatasetInfo } from './types';
 import { GroupsPanel, UntanglePanel } from './untangle/UntanglePanel';
+import { loadOverview, overviewColors, type Overview } from './untangle/overview';
 import { useUntangle } from './untangle/useUntangle';
 import { loadVectorStore } from './untangle/vectorStore';
 
@@ -42,6 +43,8 @@ type MoleculeDetail = {
 };
 
 type TileOrder = 'ranked' | 'shuffled';
+/** What the colours of the map mean: the groups of the whole map (where it has them) or the rank. */
+type ColorBy = 'groups' | 'rank';
 
 /** Point under the cursor; x / y are pixels relative to the map area. */
 type HoverInfo = {
@@ -66,6 +69,8 @@ const HOVER_DELAY_MS = 120;
 const CLICK_MOVE_PX = 6;
 /** The map area must keep its size this long before the map is resized to it. */
 const RESIZE_DELAY_MS = 120;
+/** The pointer must stay on a group's drawing this long before the map shows only that group. */
+const FOCUS_DELAY_MS = 120;
 const TOOLTIP_IMG_W = 220;
 const TOOLTIP_IMG_H = 165;
 const TOOLTIP_W = TOOLTIP_IMG_W + 18;
@@ -93,6 +98,13 @@ function compactCount(n: number): number {
 function readLiveMaxIx(plot: InstanceType<typeof Scatterplot> | null): number | null {
   const v = plot?._renderer?.max_ix;
   return typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : null;
+}
+
+/** Colours of the map: by group, one of them standing out if ``chosen``, or by rank when there is no overview. */
+function colorEncoding(theme: Theme, maxRank: number, overview: Overview | null, chosen = -1) {
+  return overview
+    ? { field: 'group', domain: groupNames(overview), range: overviewColors(overview, theme, chosen) }
+    : { field: 'rank', domain: [1, Math.max(2, maxRank)], range: RANK_SCALE[theme].range, transform: 'log' };
 }
 
 /**
@@ -292,8 +304,8 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
     },
     []
   );
-  /** Tells the similar groups about a click on the map; does nothing while they are off. */
-  const clickGroupRef = useRef<(x: number, y: number) => void>(() => {});
+  /** Tells the groups about a click on the map. */
+  const clickGroupRef = useRef<(x: number, y: number, point: HoverPoint | null) => void>(() => {});
   const selectMoleculeRef = useRef(selectMolecule);
   selectMoleculeRef.current = selectMolecule;
 
@@ -307,7 +319,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       const dy = e.clientY - pending.y;
       if (dx * dx + dy * dy > CLICK_MOVE_PX * CLICK_MOVE_PX) return;
       const area = mapAreaRef.current?.getBoundingClientRect();
-      if (area) clickGroupRef.current(e.clientX - area.left, e.clientY - area.top);
+      if (area) clickGroupRef.current(e.clientX - area.left, e.clientY - area.top, pending.point);
       if (pending.point) void selectMoleculeRef.current(pending.point);
     };
     window.addEventListener('pointerup', onPointerUp, true);
@@ -328,6 +340,15 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   const maxPoints = maxPointsForLodLevel(lodLevel);
   const maxPointsRef = useRef(maxPoints);
   maxPointsRef.current = maxPoints;
+  const [colorBy, setColorBy] = useState<ColorBy>('groups');
+  const colorByRef = useRef(colorBy);
+  colorByRef.current = colorBy;
+  /** Groups of the whole map, for the maps that have them. */
+  const [overview, setOverview] = useState<Overview | null>(null);
+  const shownOverview = colorBy === 'groups' ? overview : null;
+  /** Group of the whole map whose drawing is under the pointer, and the one the user clicked; -1 for none. */
+  const [focusedGroup, setFocusedGroup] = useState(-1);
+  const [pinnedGroup, setPinnedGroup] = useState(-1);
   const untangle = useUntangle({
     plot: plotRef,
     host: mapAreaRef,
@@ -336,9 +357,13 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
     budget: maxPoints,
     inView,
     loading: tilesLoading,
-    diameter: () => pointDiameter(plotRef.current, lastAutoRef.current?.point_size)
+    diameter: () => pointDiameter(plotRef.current, lastAutoRef.current?.point_size),
+    mapColor: (rank) => shownOverview?.groups[shownOverview.groupOf(rank)].color
   });
-  clickGroupRef.current = untangle.clickAt;
+  clickGroupRef.current = (x, y, point) => {
+    if (untangle.active.current) untangle.clickAt(x, y);
+    else if (shownOverview) setPinnedGroup(point ? shownOverview.groupOf(point.rank) : -1);
+  };
   const { active: untangleActive, setStore: setUntangleStore, onViewChange: onUntangleViewChange } = untangle;
   const lookupSmiles = useCallback(
     async (rank: number) => (await smilesStoreRef.current?.lookup({ rank }))?.smiles?.trim() || null,
@@ -468,6 +493,9 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       setInView(null);
       setTilesLoading(true);
       setSelected(null);
+      setOverview(null);
+      setFocusedGroup(-1);
+      setPinnedGroup(-1);
 
       await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
       if (cancelled) return;
@@ -492,13 +520,18 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
         let maxRank = 1;
         let tileFormat: string | undefined;
         let tileSuffix: string | undefined;
+        let groups: Overview | null = null;
 
         if (manifestRes.ok) {
           const manifest = await manifestRes.json();
           tileFormat = manifest.tile_format;
           tileSuffix = manifest.tile_suffix;
-          smilesStoreRef.current = await loadSmilesStore(manifestUrl, manifest);
+          [smilesStoreRef.current, groups] = await Promise.all([
+            loadSmilesStore(manifestUrl, manifest),
+            tileFormat === 'ctile-v1' ? loadOverview(manifestUrl, manifest) : null
+          ]);
           if (cancelled) return;
+          setOverview(groups);
           void loadVectorStore(manifestUrl, manifest).then((store) => {
             if (cancelled || !store) return;
             setUntangleStore(store);
@@ -571,7 +604,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
         });
         if (tileFormat === 'ctile-v1') {
           // Compact gzip tiles: decoded to ordinary Arrow tiles before Deepscatter sees them.
-          (plot as unknown as { tileProxy: unknown }).tileProxy = compactTileProxy(tileSuffix);
+          (plot as unknown as { tileProxy: unknown }).tileProxy = compactTileProxy(tileSuffix, groups);
         }
 
         const sourceUrl = deepscatterTilesUrl(datasetSlug, order);
@@ -588,12 +621,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
           encoding: {
             x: { field: 'x', transform: 'literal' },
             y: { field: 'y', transform: 'literal' },
-            color: {
-              field: 'rank',
-              domain: [1, Math.max(2, maxRank)],
-              range: RANK_SCALE[themeRef.current].range,
-              transform: 'log'
-            },
+            color: colorEncoding(themeRef.current, maxRank, colorByRef.current === 'groups' ? groups : null),
             size: rankSizeEncoding(maxRank)
           }
         });
@@ -729,7 +757,10 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
     refreshStatus();
   }, [maxPoints, pointSize, plotReady, refreshStatus, applyAutoDensity]);
 
-  // Recolour the map when the theme changes: background and rank colour direction.
+  // Recolour the map when the theme or what the colours mean changes, or a group is to stand out.
+  // Under the groups of a single view it goes back to the rank: two sets of groups would mix.
+  const viewGrouped = untangle.state.phase === 'on';
+  const chosenGroup = focusedGroup >= 0 ? focusedGroup : pinnedGroup;
   useEffect(() => {
     const plot = plotRef.current;
     if (!plot || !plotReady || !readyRef.current) return;
@@ -738,17 +769,17 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       .plotAPI({
         background_color: MAP_COLORS[theme].background,
         duration: 0,
-        encoding: {
-          color: {
-            field: 'rank',
-            domain: [1, Math.max(2, maxRankRef.current)],
-            range: RANK_SCALE[theme].range,
-            transform: 'log'
-          }
-        }
+        encoding: { color: colorEncoding(theme, maxRankRef.current, viewGrouped ? null : shownOverview, chosenGroup) }
       })
-      .catch((e) => console.warn('Deepscatter theme update failed', e));
-  }, [theme, plotReady]);
+      .catch((e) => console.warn('Deepscatter recolouring failed', e));
+  }, [theme, plotReady, shownOverview, viewGrouped, chosenGroup]);
+
+  const focusTimerRef = useRef<number | undefined>(undefined);
+  const focusOverviewGroup = useCallback((group: number) => {
+    window.clearTimeout(focusTimerRef.current);
+    focusTimerRef.current = window.setTimeout(() => setFocusedGroup(group), FOCUS_DELAY_MS);
+  }, []);
+  useEffect(() => () => window.clearTimeout(focusTimerRef.current), []);
 
   // Fit the map to its area when that changes size. Observing also reports the
   // size once at the start, which covers a change while the map was loading.
@@ -816,6 +847,23 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
       setCopied(false);
     }
   }
+
+  /** Heads the legend of the maps that can be coloured in two ways. */
+  const colorSwitch = overview && (
+    <div
+      className="color-switch"
+      title="Groups: molecules that are really similar share a colour, worked out for the whole map. Rank: how representative a molecule is."
+    >
+      <span id="color-label">Colour by</span>
+      <div className="segmented" role="group" aria-labelledby="color-label">
+        {(['groups', 'rank'] as const).map((by) => (
+          <button key={by} type="button" aria-pressed={colorBy === by} onClick={() => setColorBy(by)}>
+            {by === 'groups' ? 'Groups' : 'Rank'}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 
   /** While the groups are shown, their dots, not the map's, are the ones under the cursor. */
   const trackGroupedPoint = (e: React.PointerEvent<HTMLElement>) => {
@@ -1112,8 +1160,10 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
           <UntanglePanel
             state={untangle.state}
             inView={inView}
+            overview={shownOverview !== null}
             onShow={() => {
               clearHover();
+              setPinnedGroup(-1);
               void untangle.showGroups();
             }}
             onMove={(from) => {
@@ -1143,15 +1193,28 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
 
         {untangle.state.phase === 'on' && untangle.state.result && (
           <GroupsPanel
-            state={{ ...untangle.state, result: untangle.state.result }}
+            groups={untangle.state.result.groups}
+            pinned={untangle.state.pinned}
             lookupSmiles={lookupSmiles}
             onFocus={untangle.focusGroup}
             onPin={untangle.pinGroup}
           />
         )}
 
-        {plotReady && maxRankShown > 0 && untangle.state.phase !== 'on' && (
-          <div className="float-panel map-legend" aria-label="Colour legend">
+        {plotReady && shownOverview && !viewGrouped && (
+          <GroupsPanel
+            overview={colorSwitch}
+            groups={shownOverview.groups}
+            pinned={pinnedGroup}
+            lookupSmiles={lookupSmiles}
+            onFocus={focusOverviewGroup}
+            onPin={setPinnedGroup}
+          />
+        )}
+
+        {plotReady && maxRankShown > 0 && !viewGrouped && !shownOverview && (
+          <div data-ds-ui={colorSwitch ? '' : undefined} className="float-panel map-legend" aria-label="Colour legend">
+            {colorSwitch}
             <div className="legend-title">
               <span>Rank (log scale)</span>
               <span>1 is most representative</span>

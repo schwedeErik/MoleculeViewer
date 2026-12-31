@@ -247,6 +247,14 @@ python -m scripts.build_vector_tiles ../frontend/public/deepscatter/pubchem9m --
 
 or all of them on the cluster ([backend/benchmark/slurm/README.md](backend/benchmark/slurm/README.md)). The first million is enough for views down to about 5% of the map's width, because the map draws the highest-ranked molecules first and at most 2,000 are grouped. Closer in, only about one dot in ten has a fingerprint, and the panel says so.
 
+The view a map opens with has far more dots than that. It can be coloured by groups of the whole map, worked out once beforehand with the same method:
+
+```bash
+python -m scripts.build_overview_groups ../data/maps/chembl_mf/app
+```
+
+This takes half a minute for ZINC 250k, 4.5 minutes for ChEMBL and 7 minutes (4.6 GB of memory) for the 2.3 million molecules of ChEMBL (MoLFormer), and writes one small file (0.2 to 1.6 MB) with 40 groups, plus a few tiny ones that are linked to no other. The map then opens coloured by them, with their typical structures in the legend, where *Colour by* switches back to the rank. Zoomed in, *Group this view* works out finer groups for the dots on screen, as described above; a group keeps its colour where most of its molecules had it on the map. Maps without the file open coloured by rank.
+
 ---
 
 ## Database migrations

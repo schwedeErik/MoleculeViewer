@@ -5,9 +5,11 @@
  * Deepscatter asks its ``tileProxy`` for each tile's Arrow bytes. The proxy
  * here fetches ``<tile>.ctile.gz`` instead of ``<tile>.feather``, unzips it,
  * rebuilds the full x / y / ix / rank columns and hands Deepscatter a normal
- * Arrow tile, so the rest of the app is unchanged.
+ * Arrow tile, so the rest of the app is unchanged. When the map has groups for
+ * its overview, the tile gets a ``group`` column too.
  */
 import {
+  Dictionary,
   Field,
   Float32,
   RecordBatch,
@@ -15,8 +17,11 @@ import {
   Struct,
   Table,
   Uint32,
+  Uint8,
+  Utf8,
   makeData,
-  tableToIPC
+  tableToIPC,
+  vectorFromArray
 } from 'apache-arrow';
 
 const MAGIC = 'CTL1';
@@ -57,8 +62,14 @@ function unshuffle(src: Uint8Array, offset: number, n: number, width: number): U
   return out;
 }
 
+/** Groups for the ``group`` column: how many there are, and the group of each rank. */
+export type TileGroups = { groups: unknown[]; groupOf(rank: number): number };
+
+/** Names of the groups in the ``group`` column. Text, as Deepscatter colours text by category. */
+export const groupNames = ({ groups }: TileGroups): string[] => groups.map((_, g) => `group ${g + 1}`);
+
 /** Decode a ``ctile-v1`` file into Arrow IPC bytes for Deepscatter. */
-export function decodeCompactTile(raw: Uint8Array): Uint8Array {
+export function decodeCompactTile(raw: Uint8Array, groups?: TileGroups | null): Uint8Array {
   const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
   const magic = String.fromCharCode(raw[0], raw[1], raw[2], raw[3]);
   if (magic !== MAGIC) throw new Error(`not a compact tile (magic ${JSON.stringify(magic)})`);
@@ -126,17 +137,24 @@ export function decodeCompactTile(raw: Uint8Array): Uint8Array {
       children.push(makeData({ type, length: n, nullCount: 0, data: values }));
     }
   }
+  const ranks = columns.get('rank');
+  if (groups && ranks) {
+    const type = new Dictionary(new Utf8(), new Uint8());
+    fields.push(new Field('group', type, false));
+    const data = Uint8Array.from(ranks, (rank) => groups.groupOf(rank));
+    children.push(makeData({ type, length: n, nullCount: 0, data, dictionary: vectorFromArray(groupNames(groups), new Utf8()) }));
+  }
   const schema = new Schema(fields, new Map(Object.entries(header.metadata)));
   const data = makeData({ type: new Struct(fields), length: n, nullCount: 0, children });
   return tableToIPC(new Table(schema, [new RecordBatch(schema, data)]), 'stream');
 }
 
 /** Deepscatter ``tileProxy`` that serves compact tiles as ordinary Arrow tiles. */
-export function compactTileProxy(suffix = '.ctile.gz') {
+export function compactTileProxy(suffix = '.ctile.gz', groups?: TileGroups | null) {
   return {
     async apiCall(endpoint: string): Promise<Uint8Array> {
       const url = new URL(endpoint.replace(/\.feather$/, suffix), window.location.origin).href;
-      return decodeCompactTile(await fetchGunzip(url));
+      return decodeCompactTile(await fetchGunzip(url), groups);
     }
   };
 }

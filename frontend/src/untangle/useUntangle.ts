@@ -90,7 +90,8 @@ export function useUntangle({
   budget,
   inView,
   loading,
-  diameter
+  diameter,
+  mapColor
 }: {
   plot: RefObject<unknown>;
   /** Element the overlay canvas is added to. */
@@ -105,6 +106,8 @@ export function useUntangle({
   loading: boolean;
   /** Base point diameter of the map in CSS pixels. */
   diameter: () => number;
+  /** Number of the group colour a molecule has on the map itself, if the map shows groups. */
+  mapColor: (rank: number) => number | undefined;
 }) {
   const [state, setState] = useState<UntangleState>(IDLE);
   const store = useRef<VectorStore | null>(null);
@@ -122,6 +125,8 @@ export function useUntangle({
   const active = useRef(false);
   const diameterRef = useRef(diameter);
   diameterRef.current = diameter;
+  const mapColorRef = useRef(mapColor);
+  mapColorRef.current = mapColor;
   const budgetRef = useRef(budget);
   budgetRef.current = budget;
   const inViewRef = useRef(inView);
@@ -215,7 +220,10 @@ export function useUntangle({
       const old = current.current;
       /** Earlier group of a molecule. */
       const before = new Map(old ? Array.from(old.points.rank, (rank, i) => [rank, old.group[i]] as const) : []);
-      const colors = chooseColors(groups, (i) => old?.colors[before.get(points.rank[i]) ?? -1]);
+      const colors = chooseColors(
+        groups,
+        (i) => old?.colors[before.get(points.rank[i]) ?? -1] ?? mapColorRef.current(points.rank[i])
+      );
 
       // Follow the pinned group: it is now the group that most of its molecules still in view are in.
       const count = new Array<number>(groups.sizes.length).fill(0);

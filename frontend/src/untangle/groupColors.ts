@@ -2,9 +2,9 @@ import type { Groups } from './groups';
 
 /**
  * Number of the colour of each group. A group keeps the colour it had in the
- * previous view, judged by the molecules they share; the others get the first
- * free colours, largest group first. ``previous`` gives the earlier colour of a
- * molecule, if it had one.
+ * previous view or on the map, judged by the molecules they share; the others
+ * get the first free colours, largest group first. ``previous`` gives the
+ * earlier colour of a molecule, if it had one.
  */
 export function chooseColors(groups: Groups, previous: (i: number) => number | undefined): number[] {
   const shared = new Map<string, { group: number; color: number; count: number }>();

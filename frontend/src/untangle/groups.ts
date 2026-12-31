@@ -1,8 +1,8 @@
 /**
- * Splits the molecules of one view into groups of similar ones: Leiden
- * community detection on the graph of high-dimensional nearest neighbours. The
- * map itself is not used, so a group can be scattered over the view. Pure
- * functions, run in layout.worker.ts.
+ * Splits molecules into groups of similar ones: Leiden community detection on
+ * the graph of high-dimensional nearest neighbours. The map itself is not used,
+ * so a group can be scattered over it. Pure functions, run in layout.worker.ts
+ * for one view and by backend/scripts/build_overview_groups.py for a whole map.
  */
 import Random from 'java-random';
 import { Clustering, LeidenAlgorithm, Network } from 'networkanalysis-ts';
@@ -25,17 +25,22 @@ const RANDOMNESS = 0.01;
 /** How many similar groups are given for each group. */
 const SIMILAR = 3;
 
-export function findGroups({ index, k }: Neighbours, vec: Int8Array, dims: number): Groups {
+/**
+ * With ``most``, the smallest groups join the group they are linked to most until no more
+ * than that are left (a group without any links to others stays).
+ */
+export function findGroups({ index, k }: Neighbours, vec: Int8Array, dims: number, most = Infinity): Groups {
   const n = index.length / k;
-  // Two molecules that list each other still share a single link.
-  const links = new Set<number>();
+  // Two molecules that list each other still share a single link. Sorted, not in a Set: that holds
+  // 16.7 million entries at most, too few for a large map.
+  const links = new Float64Array(n * k);
   for (let i = 0; i < n; i++) {
     for (let a = 0; a < k; a++) {
       const j = index[i * k + a];
-      links.add(Math.min(i, j) * n + Math.max(i, j));
+      links[i * k + a] = Math.min(i, j) * n + Math.max(i, j);
     }
   }
-  const ends = Array.from(links);
+  const ends = Array.from(links.sort().filter((link, a) => a === 0 || link !== links[a - 1]));
   const network = new Network({
     nNodes: n,
     setNodeWeightsToTotalEdgeWeights: true,
@@ -54,6 +59,12 @@ export function findGroups({ index, k }: Neighbours, vec: Int8Array, dims: numbe
   );
   const clustering = new Clustering({ nNodes: n });
   leiden.improveClustering(network, clustering);
+  for (let left = Infinity; clustering.getNClusters() > most && clustering.getNClusters() < left; ) {
+    left = clustering.getNClusters();
+    const sizes = Array.from(clustering.getNNodesPerCluster()).sort((a, b) => a - b);
+    leiden.removeSmallClustersBasedOnNNodes(network, clustering, sizes[left - most - 1] + 1);
+    clustering.removeEmptyClusters();
+  }
   const of = Int32Array.from(clustering.getClusters());
 
   // Largest group first.

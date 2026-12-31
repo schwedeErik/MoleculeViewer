@@ -234,6 +234,28 @@ def encode_file(rows: np.ndarray, xy: np.ndarray, rank: np.ndarray, vec: np.ndar
     )
 
 
+def read_tree(root: Path) -> tuple[np.ndarray, np.ndarray, dict]:
+    """Vectors (int8; 0 or 1 for fingerprints) and ranks of all molecules in the files, in load order, and the index."""
+    index = json.loads((root / "index.json").read_text())
+    n, dims, bits = index["count"], index["dims"], index["bits"]
+    rank, vec = np.empty(n, np.int64), np.empty((n, dims), np.int8)
+
+    def read(node) -> None:
+        z, x, y = node[:3]
+        raw = gzip.decompress((root / str(z) / str(x) / f"{y}.vt.gz").read_bytes())
+        m = struct.unpack_from("<I", raw, 4)[0]
+        ix = np.frombuffer(raw, "<u4", m, 12)
+        rank[ix] = np.frombuffer(raw, "<u4", m, 12 + 4 * m)
+        columns = np.frombuffer(raw, np.uint8, offset=12 + 16 * m).reshape(dims, -1)
+        if bits == 1:
+            columns = np.unpackbits(columns, axis=1, count=m, bitorder="little")
+        vec[ix] = columns.T.astype(np.int8)
+
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(read, index["nodes"]))
+    return vec, rank, index
+
+
 def write_tree(
     out: Path, order: str, total: int, xy: np.ndarray, rank: np.ndarray, vec: np.ndarray, info: dict, cap: int
 ) -> str:

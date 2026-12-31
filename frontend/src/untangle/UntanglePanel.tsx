@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type RefObject } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import { SmilesStructure } from '../SmilesStructure';
 import { useTheme } from '../theme';
 import { BALANCED, K, type Goals } from './layout';
@@ -45,6 +45,7 @@ function about(n: number): string {
 export function UntanglePanel({
   state,
   inView,
+  overview,
   onShow,
   onMove,
   onStop,
@@ -57,6 +58,8 @@ export function UntanglePanel({
   state: UntangleState;
   /** Dots drawn in the view; null when not known yet. */
   inView: number | null;
+  /** The map is coloured by the groups of the whole map. */
+  overview: boolean;
   onShow: () => void;
   /** Rearrange, starting from the map or going on from where it was stopped. */
   onMove: (from: 'map' | 'here') => void;
@@ -75,11 +78,13 @@ export function UntanglePanel({
   const on = phase === 'on';
   const again = on && stale;
 
-  let text = 'Colours the dots in view by how similar the molecules really are';
+  let text = overview
+    ? 'Finer groups, from the dots in view only'
+    : 'Colours the dots in view by how similar the molecules really are';
   if (error) text = error;
   else if (on && move !== 'off') text = `Round ${rounds}`;
   else if (tooMany && (!on || again)) {
-    text = `Zoom in or lower Detail: ${about(inView)} dots in view, ${MAX_IN_VIEW.toLocaleString()} at most`;
+    text = `Zoom in or lower Detail${overview ? ' for finer groups' : ''}: ${about(inView)} dots in view, ${MAX_IN_VIEW.toLocaleString()} at most`;
   } else if (on && result) {
     if (result.partly) text = `${result.shown.toLocaleString()} of the dots in view, from the highest-ranked`;
     else if (!result.complete) text = `Random ${result.shown.toLocaleString()} of the dots in view`;
@@ -95,7 +100,7 @@ export function UntanglePanel({
           onClick={onShow}
           disabled={tooMany || phase === 'working' || phase === 'returning'}
         >
-          {phase === 'working' ? 'Finding groups…' : again ? 'Update groups' : 'Show similar groups'}
+          {phase === 'working' ? 'Finding groups…' : again ? 'Update groups' : overview ? 'Group this view' : 'Show similar groups'}
         </button>
       )}
       {on && (
@@ -237,12 +242,19 @@ function GroupCard({
  * the chosen group and those most similar to it. Takes the place of the rank legend.
  */
 export function GroupsPanel({
-  state,
+  groups,
+  pinned,
+  overview,
   lookupSmiles,
   onFocus,
   onPin
 }: {
-  state: UntangleState & { result: NonNullable<UntangleState['result']> };
+  /** All groups, largest first. */
+  groups: GroupInfo[];
+  /** Group that is kept standing out, or -1. */
+  pinned: number;
+  /** Given for the groups of the whole map, not of one view: shown above them. */
+  overview?: ReactNode;
   lookupSmiles: (rank: number) => Promise<string | null>;
   /** Group to make stand out while the pointer is on its card, or -1. */
   onFocus: (group: number) => void;
@@ -250,8 +262,6 @@ export function GroupsPanel({
   onPin: (group: number) => void;
 }) {
   const theme = useTheme();
-  const { pinned } = state;
-  const { groups } = state.result;
   const chosen = groups[pinned];
   /** Where a card was clicked. The cards change then, and the one that ends up under the pointer was not pointed at. */
   const clicked = useRef<{ x: number; y: number } | null>(null);
@@ -280,7 +290,8 @@ export function GroupsPanel({
   );
   return (
     <section data-ds-ui className="float-panel groups-panel" aria-label="Groups of similar molecules">
-      <h2>{chosen ? 'Most similar groups' : 'Groups of similar molecules'}</h2>
+      {overview}
+      <h2>{chosen ? 'Most similar groups' : overview ? 'Similar molecules in the whole map' : 'Groups of similar molecules'}</h2>
       <div className="groups-grid">{(chosen ? [pinned, ...chosen.similar] : groups.slice(0, DRAWN).map((_, g) => g)).map(card)}</div>
       {chosen ? (
         <>
@@ -291,7 +302,11 @@ export function GroupsPanel({
         </>
       ) : (
         <>
-          <div>Point at a dot or a drawing to see its group, with the most similar groups fainter. Click to keep it.</div>
+          <div>
+            {overview
+              ? 'Point at a drawing to see its group, with the most similar groups fainter. Click it, or any dot, to keep it.'
+              : 'Point at a dot or a drawing to see its group, with the most similar groups fainter. Click to keep it.'}
+          </div>
           {groups.length > DRAWN && (
             <div>
               These are the {DRAWN} largest of {groups.length} groups.
