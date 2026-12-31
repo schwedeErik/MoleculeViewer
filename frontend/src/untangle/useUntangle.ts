@@ -134,6 +134,10 @@ export function useUntangle({
   mapColor: (rank: number) => number | undefined;
 }) {
   const [state, setState] = useState<UntangleState>(IDLE);
+  /** Moved dots are drawn with trails from their places on the map. */
+  const [trails, setTrails] = useState(false);
+  const trailsRef = useRef(trails);
+  trailsRef.current = trails;
   const store = useRef<VectorStore | null>(null);
   /** Prepared lists of similar molecules, if the map has them. */
   const lists = useRef<NeighbourStore | null>(null);
@@ -294,6 +298,7 @@ export function useUntangle({
       );
       const logMax = logMaxRank(maxRank.current ?? 2);
       overlay.current.pin(pinned.current);
+      overlay.current.showTrails(trailsRef.current);
       overlay.current.show({
         from: points.xy,
         to: points.xy,
@@ -525,6 +530,8 @@ export function useUntangle({
     if (state.result) overlay.current?.recolor(state.result.groups.map(({ color }) => groupColor(theme, color)));
   }, [theme, state.result]);
 
+  useEffect(() => overlay.current?.showTrails(trails), [trails]);
+
   useEffect(() => {
     if (state.phase !== 'on') return;
     const onKey = (e: KeyboardEvent) => {
@@ -544,5 +551,5 @@ export function useUntangle({
     [drop]
   );
 
-  return { state, active, setStore, onViewChange, showGroups, cancel, startMoving, stopMoving, moveBack, setGoals, scrub, slider, restore, pointAt, clickAt, pinGroup, focusGroup };
+  return { state, active, setStore, onViewChange, showGroups, cancel, startMoving, stopMoving, moveBack, setGoals, scrub, slider, trails, setTrails, restore, pointAt, clickAt, pinGroup, focusGroup };
 }

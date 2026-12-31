@@ -2,7 +2,7 @@
  * Canvas on top of the map that draws the grouped molecules, at their map
  * positions or (on request) rearranged. While a layout is computed the dots
  * follow it live; afterwards the movement can be replayed, one group after
- * another, with trails that show what went where. All groups are drawn
+ * another, on request with trails that show what went where. All groups are drawn
  * softly until the user points at one, which then stands out, with the groups
  * most similar to it a little fainter. It never takes pointer events:
  * Deepscatter keeps handling pan and zoom, and the overlay redraws with
@@ -77,7 +77,7 @@ const BACK_MS = 900;
 const FADE_MS = 200;
 /** Smallest base diameter for ``n`` dots: few of them can be large and easy to hit. */
 const minDiameter = (n: number) => 4 * Math.min(1, Math.sqrt(5000 / n));
-/** From this many dots on the graphics card draws them. Then only a group that stands out gets trails. */
+/** From this many dots on the graphics card draws them. Then only a group that stands out can have trails. */
 const MANY = 5000;
 /** How far from a dot's centre (CSS px) the pointer still counts as on it. */
 const HIT_RADIUS = 8;
@@ -104,7 +104,7 @@ const ease = (t: number) => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2);
 
 export class UntangleOverlay {
   private canvas = document.createElement('canvas');
-  /** Null with few dots, or when the browser cannot provide it. */
+  /** Null with few dots and no trails, or when the browser cannot provide it. */
   private layer: DotLayer | null = null;
   /** The layer has the current ``to`` places. */
   private uploaded = false;
@@ -119,6 +119,8 @@ export class UntangleOverlay {
   private goal: Float32Array | null = null;
   private running = false;
   private alpha = 1;
+  /** Whether to draw trails from the places on the map. */
+  private trails = false;
   private hovered = -1;
   /** Group of the card under the pointer, and the group the user clicked; -1 for none. */
   private card = -1;
@@ -168,8 +170,9 @@ export class UntangleOverlay {
 
   private prepareLayer() {
     const { group, from, sizes } = this.points!;
-    if (group.length <= MANY || this.layer?.lost) this.dropLayer();
-    if (group.length <= MANY) return;
+    const wanted = group.length > MANY || this.trails;
+    if (!wanted || this.layer?.lost) this.dropLayer();
+    if (!wanted) return;
     try {
       this.layer ??= new DotLayer();
       this.layer.canvas.className = 'untangle-canvas';
@@ -191,6 +194,14 @@ export class UntangleOverlay {
   recolor(colors: string[]) {
     if (!this.points) return;
     this.points = { ...this.points, colors };
+    this.drawn = '';
+  }
+
+  /** Show or hide the trails. */
+  showTrails(on: boolean) {
+    if (on === this.trails) return;
+    this.trails = on;
+    if (this.points && this.points.group.length <= MANY) this.prepareLayer();
     this.drawn = '';
   }
 
@@ -425,7 +436,7 @@ export class UntangleOverlay {
       }
     };
     /** A wedge from each dot's place on the map (thin end) to where it is now. */
-    const trails = (of: Iterable<number>, color: string) => {
+    const wedges = (of: Iterable<number>, color: string) => {
       ctx.beginPath();
       for (const i of of) {
         const [x0, y0] = this.at(i, view, 0);
@@ -446,6 +457,7 @@ export class UntangleOverlay {
 
     /** What the layer draws. */
     const groups: DotGroup[] = [];
+    const trails: DotGroup[] = [];
     const focus = Math.max(...this.emphasis);
     const moving = Math.max(...this.trail);
     // Large groups over small ones, and whatever stands out on top.
@@ -457,14 +469,18 @@ export class UntangleOverlay {
       const trail = this.trail[Math.min(g, ONE_BY_ONE)];
       // Only the group itself gets trails, not the similar ones.
       const chosen = clamp01((own - RELATED) / (1 - RELATED));
-      const trailOpacity = TRAIL_OPACITY * Math.max(chosen, layer ? 0 : trail * (1 - focus));
-      if (trailOpacity > 0) {
-        ctx.globalAlpha = this.alpha * trailOpacity;
-        trails(this.members[g], colors[g]);
+      const trailOpacity = this.alpha * TRAIL_OPACITY * Math.max(chosen, group.length > MANY ? 0 : trail * (1 - focus));
+      const moved = this.moved[Math.min(g, ONE_BY_ONE)];
+      if (this.trails && trailOpacity > 0) {
+        if (layer) trails.push({ group: g, color: colors[g], opacity: trailOpacity, moved });
+        else {
+          ctx.globalAlpha = trailOpacity;
+          wedges(this.members[g], colors[g]);
+        }
       }
       const unfocused = mix(SOFT, WAITING, moving) + (1 - WAITING) * trail;
       const opacity = this.alpha * Math.min(1, mix(mix(unfocused, DIMMED, focus), 1, own));
-      if (layer) groups.push({ group: g, color: colors[g], opacity, moved: this.moved[Math.min(g, ONE_BY_ONE)] });
+      if (layer) groups.push({ group: g, color: colors[g], opacity, moved });
       else {
         ctx.globalAlpha = opacity;
         dots(this.members[g], colors[g]);
@@ -473,7 +489,7 @@ export class UntangleOverlay {
     if (layer) {
       if (!this.uploaded) layer.setTargets(to);
       this.uploaded = true;
-      layer.draw(w, h, dpr, linear(view.toX), linear(view.toY), base, groups);
+      layer.draw(w, h, dpr, linear(view.toX), linear(view.toY), base, groups, trails);
     }
     ctx.globalAlpha = this.alpha;
 
@@ -494,9 +510,9 @@ export class UntangleOverlay {
       ctx.strokeStyle = style.getPropertyValue('--ink');
       ctx.lineWidth = 2;
       const [x0, y0] = this.at(this.hovered, view, 0);
-      if (Math.hypot(x - x0, y - y0) > 1) {
+      if (this.trails && Math.hypot(x - x0, y - y0) > 1) {
         // Where it was on the map: an empty ring at the thin end of its trail.
-        trails([this.hovered], color);
+        wedges([this.hovered], color);
         ctx.beginPath();
         ctx.arc(x0, y0, base, 0, 2 * Math.PI);
         ctx.stroke();

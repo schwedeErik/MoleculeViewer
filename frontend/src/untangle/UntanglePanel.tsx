@@ -59,6 +59,8 @@ export function UntanglePanel({
   onGoals,
   onScrub,
   slider,
+  trails,
+  onTrails,
   onRestore
 }: {
   state: UntangleState;
@@ -84,6 +86,9 @@ export function UntanglePanel({
   /** Go to any place in the movement, 0 to 1. */
   onScrub: (t: number) => void;
   slider: RefObject<HTMLInputElement>;
+  /** Trails show where the moved dots were on the map. */
+  trails: boolean;
+  onTrails: (trails: boolean) => void;
   onRestore: () => void;
 }) {
   const { available, phase, step, working, stale, result, error, move, rounds, goals, shares } = state;
@@ -193,6 +198,15 @@ export function UntanglePanel({
                 onChange={(e) => onScrub(Number(e.target.value))}
               />
               Moved
+            </label>
+          )}
+          {move !== 'off' && (
+            <label
+              className="untangle-move"
+              title="Lines from the dots' places on the map to where they are now, for the group you point at or keep"
+            >
+              <input type="checkbox" checked={trails} onChange={(e) => onTrails(e.target.checked)} />
+              Show traces
             </label>
           )}
         </>
