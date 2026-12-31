@@ -141,6 +141,13 @@
   background: linear-gradient(to top, var(--bg) 8%, color-mix(in srgb, var(--bg) 55%, transparent) 50%, transparent);
 }
 
+/* Beside the captions there is no text to protect, and the map reaches the bottom edge. */
+@media (min-width: 861px) {
+  .ex-stage-sticky::after {
+    mask-image: linear-gradient(to right, #000 26%, transparent 46%);
+  }
+}
+
 .ex-stage-sticky::before {
   inset: 0;
   background: linear-gradient(
@@ -323,29 +330,33 @@
 
 .ex-stage-static {
   display: grid;
-  gap: 24px;
+  justify-items: start;
+  gap: 32px;
+  box-sizing: content-box;
+  max-width: var(--ex-measure);
+  margin-inline: auto;
   padding: clamp(24px, 5vh, 56px) clamp(16px, 4vw, 48px);
 }
 
 .ex-stage-static .ex-canvas {
+  height: auto;
   aspect-ratio: 1;
   max-height: min(60vh, 540px);
-  margin-inline: auto;
+  margin-top: 16px;
 }
 
-.ex-stage-static-text section {
-  max-width: var(--ex-measure);
-  margin-bottom: 20px;
+.ex-stage-static section {
+  width: 100%;
 }
 
-.ex-stage-static-text h2 {
+.ex-stage-static h2 {
   margin: 0 0 8px;
   font-size: clamp(1.4rem, 3vw, 1.9rem);
   font-weight: 600;
   line-height: 1.18;
 }
 
-.ex-stage-static-text p {
+.ex-stage-static p {
   margin: 0;
   color: var(--ink-2);
   line-height: 1.6;

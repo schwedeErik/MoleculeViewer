@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { MAP_COLORS, RANK_SCALE, useTheme, type Theme } from '../theme';
+import { GROUP_COLORS, MAP_COLORS, PLAIN_COLOR, RANK_SCALE, useTheme, type Theme } from '../theme';
 import { GlStage, MOLECULE_YAW0, SPACE_YAW0, SPACE_YAW_FLAT, prepare, type Frame, type Layout, type Prepared } from './glStage';
 import { draw, type Sample } from './pointCloud';
 
 /**
  * The opening of the explainer: one canvas stays on screen while the page
- * scrolls past it, and the scroll position drives what the points do. Eight
+ * scrolls past it, and the scroll position drives what the points do. Nine
  * beats, each with its own caption:
  *
  *   0  one molecule (aspirin), a 3D model built out of the points
@@ -13,11 +13,12 @@ import { draw, type Sample } from './pointCloud';
  *   2  the bars collapse to aspirin's point in a 3D embedding space (UMAP of
  *      real MoLFormer embeddings), and 12,000 other compounds grow around it
  *   3  the space flattens into a 2D UMAP of the same embeddings
- *   4  the points move to their places on the app's own map (today built
- *      from fingerprints), and the rest of the map fills in
- *   5  dive into one neighbourhood
- *   6  pull back out while the points swell until the map turns to mush
- *   7  the mush clears and only the best-ranked molecules stay
+ *   4  the points move to their places on the app's own map, and the rest of
+ *      the map fills in
+ *   5  the points swell until the map turns to mush, which clears to a sample
+ *   6  the map takes on the colours of its groups; only aspirin's stays lit
+ *   7  a closer look at that group: more of its molecules, in smaller groups
+ *   8  those molecules move to where arranging puts them
  *
  * Performance: scrolling never re-renders React and never touches layout.
  * A scroll event only reads scrollTop and asks for one animation frame; that
@@ -25,8 +26,8 @@ import { draw, type Sample } from './pointCloud';
  * opacity/transform on the captions and labels. Everything else (stage
  * offset, canvas size, framing, label positions) is measured on resize.
  *
- * With reduced motion, or without WebGL2, the stage shows the finished map as
- * a still image and the captions as plain text.
+ * With reduced motion, or without WebGL2, the page shows the last three
+ * beats as still images and the captions as plain text.
  */
 
 export type Beat = { title: string; body: string };
@@ -50,42 +51,47 @@ const BEATS: Beat[] = [
   },
   {
     title: 'Nine million molecules',
-    body: 'Do the same for every compound in PubChem and you get the map this app shows. For now that map places molecules by a simpler structural fingerprint rather than MoLFormer, so the points move once more to their places on it, and the other nine million fill in around them.',
+    body: 'Do the same for nine million compounds from PubChem and you get the map this app opens. With so many more molecules it settles differently, so the points move once more while the rest fill in around them.',
   },
   {
-    title: 'Each speck is a real compound',
-    body: 'Zoom in anywhere and the cloud breaks into neighbourhoods: families of molecules that share a skeleton, with the variations spread around it.',
+    title: 'Too many to draw',
+    body: 'Drawn all at once, nine million points bury each other and the map turns into a solid shape. So the app draws a random sample and loads more as you zoom in.',
   },
   {
-    title: 'Draw them all and you see nothing',
-    body: 'A laptop screen has about two million pixels for nine million molecules. Put everything on screen and the points bury each other — the map turns into a solid shape with no structure left to read.',
+    title: 'What the flat map hides',
+    body: 'Two dimensions cannot keep all similar molecules together. So the app also sorts them into groups, by their embeddings and not by their place on the map. Aspirin\u2019s group has 559,014 molecules, and they lie scattered over many islands.',
   },
   {
-    title: 'So the map picks what to show',
-    body: 'Only a few thousand molecules are drawn at any moment, chosen to stand in for the rest. Which ones to choose is the question this project is about.',
+    title: 'Look inside a group',
+    body: 'Group it again and smaller families appear. These are 20,000 of its molecules, in 13 groups of their own.',
+  },
+  {
+    title: 'Bring similar ones together',
+    body: 'Arrange moves similar molecules next to each other. Of the molecules most similar to each one, 29% are now also its closest neighbours on screen, up from 14%. Pick a group, look inside, arrange again: you can go as deep as you like.',
   },
 ];
 
-/** Where each beat starts on the 0..1 scroll timeline; the last entry closes the last beat. */
-const STOPS = [0, 0.09, 0.19, 0.35, 0.45, 0.56, 0.69, 0.84, 1];
-/** Screens of scrolling the stage spans (beats + the final hold). */
-const SCREENS = 10;
-/** Zoom at the bottom of the dive. */
-const DIVE = 3.4;
-/** Share of the ranked sample left at the end (~4,000 of 50,000). */
-const KEEP_END = 0.08;
+/** Screens of scrolling each beat takes. Times (`p`) are in screens too, from 0 to TRAVEL. */
+const LENGTHS = [0.81, 0.9, 1.44, 0.9, 1, 1.5, 1.9, 1.4, 2];
+/** Where each beat starts; the last entry closes the last beat. */
+const STOPS = LENGTHS.reduce((stops, length) => [...stops, stops[stops.length - 1] + length], [0]);
+const TRAVEL = STOPS[LENGTHS.length];
+/** Share of the cloud left once the mush has cleared (8,000 of 50,000). */
+const SAMPLE_LEFT = 0.16;
 
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const smooth = (t: number) => t * t * (3 - 2 * t);
 const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
 const local = (p: number, beat: number) => clamp01((p - STOPS[beat]) / (STOPS[beat + 1] - STOPS[beat]));
+/** 0..1 while `t` runs from `a` to `b`. */
+const within = (t: number, a: number, b: number) => clamp01((t - a) / (b - a));
 
 /** The opening story's five steps (see Frame). */
 function storyAt(p: number) {
   const l2 = local(p, 2);
   return {
-    toChart: clamp01((p - 0.055) / 0.075), // done shortly after the second caption arrives
+    toChart: within(p, 0.495, 1.17), // done shortly after the second caption arrives
     toPoint: clamp01((l2 - 0.02) / 0.2),
     toSpace: clamp01((l2 - 0.22) / 0.5),
     toFlat: clamp01((local(p, 3) - 0.08) / 0.62),
@@ -114,9 +120,9 @@ const VECTOR_COLORS: Record<Theme, [string, string]> = {
  * SPACE_END) is on screen it sways gently, so frames keep coming; elsewhere
  * frames are drawn only when the scroll position changes.
  */
-const MODEL_END = 0.15;
-const SPACE_START = STOPS[2] + 0.04;
-const SPACE_END = STOPS[3] + 0.03;
+const MODEL_END = 1.35;
+const SPACE_START = STOPS[2] + 0.36;
+const SPACE_END = STOPS[3] + 0.27;
 
 /**
  * The whole animation as a pure function of scroll progress, plus `sway`: the
@@ -124,11 +130,10 @@ const SPACE_END = STOPS[3] + 0.03;
  * full spin keeps it near the pose the morph to the chart was paired for.
  */
 function frameAt(p: number, prep: Prepared, sway: number, spaceSway: number): Frame {
-  const { bounds: b, focus } = prep;
-  const home = { cx: (b.x0 + b.x1) / 2, cy: (b.y0 + b.y1) / 2 };
+  const { bounds: b } = prep;
   const f: Frame = {
-    cx: home.cx,
-    cy: home.cy,
+    cx: (b.x0 + b.x1) / 2,
+    cy: (b.y0 + b.y1) / 2,
     zoom: 1,
     toChart: 1,
     toPoint: 1,
@@ -141,13 +146,15 @@ function frameAt(p: number, prep: Prepared, sway: number, spaceSway: number): Fr
     cloudSize: 1.5,
     cloudAlpha: 0.85,
     sparse: 0.5,
-    rankedSize: 2.4,
-    rankedAlpha: 0,
     keep: 1,
+    groups: 0,
+    focus: 0,
+    family: 0,
+    split: 0,
+    arrange: 0,
   };
 
   if (p < STOPS[5]) {
-    // The opening story; the camera holds still on the whole map.
     Object.assign(f, storyAt(p));
     // Scrolling turns the model a little further as it comes apart.
     f.yaw = MOLECULE_YAW0 + sway + clamp01(p / STOPS[1]) * 1.0;
@@ -159,45 +166,37 @@ function frameAt(p: number, prep: Prepared, sway: number, spaceSway: number): Fr
     f.boxAlpha = smooth(clamp01(f.toSpace / 0.4)) * (1 - smooth(clamp01(f.toFlat / 0.5)));
     return f;
   }
+  // The points swell until they bury each other, the outskirts drop away and
+  // the core fuses into one shape. Then they shrink back, and only some stay.
+  const crowd = local(p, 5);
+  const swell = smooth(within(crowd, 0, 0.5)) * (1 - smooth(within(crowd, 0.6, 0.92)));
+  f.cloudSize = lerp(1.5, 17, swell);
+  f.cloudAlpha = lerp(0.85, 1, swell);
+  f.sparse = lerp(0.5, -0.25, swell);
+  f.keep = SAMPLE_LEFT ** easeInOut(within(crowd, 0.55, 0.95));
   if (p < STOPS[6]) {
-    const t = easeInOut(local(p, 5));
-    f.zoom = DIVE ** t; // exponential, so the dive feels even all the way down
-    f.cx = lerp(home.cx, focus.cx, t);
-    f.cy = lerp(home.cy, focus.cy, t);
-    f.cloudSize = lerp(1.5, 2.6, t);
+    // The few that stay are larger, or they would hardly show.
+    f.cloudSize += 1.7 * smooth(within(crowd, 0.6, 0.95));
     return f;
   }
-  if (p < STOPS[7]) {
-    const l = local(p, 6);
-    const out = easeInOut(clamp01(l / 0.7));
-    f.zoom = DIVE ** (1 - out);
-    f.cx = lerp(focus.cx, home.cx, out);
-    f.cy = lerp(focus.cy, home.cy, out);
-    // Points keep swelling after the camera is back, until they bury each other.
-    const swell = smooth(l);
-    f.cloudSize = lerp(2.6, 9, swell);
-    f.cloudAlpha = lerp(0.85, 1, l);
-    f.sparse = lerp(0.5, -0.8, swell); // the outskirts drop away, the core fuses into one shape
-    return f;
-  }
-  // Settle: the mush dissolves into the ranked sample, which then thins out by rank.
-  const l = local(p, 7);
-  // The mush condenses: cloud points shrink back to specks as they fade,
-  // while the ranked molecules come up underneath.
-  const swap = smooth(clamp01(l / 0.32));
-  f.cloudSize = lerp(9, 1.2, swap);
-  f.sparse = lerp(-0.8, 0.5, swap);
-  f.cloudAlpha = 1 - smooth(clamp01((l - 0.08) / 0.3));
-  f.rankedAlpha = smooth(clamp01((l - 0.06) / 0.26)) * 0.95;
-  const thin = easeInOut(clamp01((l - 0.2) / 0.7));
-  f.keep = KEEP_END ** thin; // exponential: thousands disappear as evenly as tens of thousands
-  f.rankedSize = lerp(1.8, 2.6, thin);
+  // The map fills up again as the groups' colours spread from aspirin, then
+  // the other groups step back.
+  const hidden = local(p, 6);
+  f.keep = SAMPLE_LEFT ** (1 - smooth(within(hidden, 0.02, 0.4)));
+  f.cloudSize = lerp(3.2, 1.7, smooth(within(hidden, 0.02, 0.4)));
+  f.groups = within(hidden, 0.04, 0.52);
+  f.focus = smooth(within(hidden, 0.6, 0.85));
+  // More of its members come up in their place and take on their own colours.
+  const inside = local(p, 7);
+  f.family = smooth(within(inside, 0, 0.22));
+  f.split = within(inside, 0.24, 0.75);
+  f.arrange = within(local(p, 8), 0.08, 0.72);
   return f;
 }
 
 /** Opacity of caption `i` at progress `p`: in at its beat's start, out at its end. */
 function captionAt(p: number, i: number): number {
-  const w = 0.045;
+  const w = 0.4;
   const fadeIn = i === 0 ? 1 : smooth(clamp01((p - STOPS[i]) / w));
   const fadeOut = i === BEATS.length - 1 ? 1 : 1 - smooth(clamp01((p - (STOPS[i + 1] - w)) / w));
   return fadeIn * fadeOut;
@@ -246,6 +245,7 @@ function usePalette() {
       vector: VECTOR_COLORS[theme],
       accent: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#35b779',
       line: getComputedStyle(document.documentElement).getPropertyValue('--ink-2').trim() || '#8a94a0',
+      groups: GROUP_COLORS[theme],
     }),
     [theme]
   );
@@ -310,11 +310,11 @@ function AnimatedStage({ sample, onFail, onOpenMap }: { sample: Sample | null; o
 
     const scroller = scrollParent(wrap);
     let stageTop = 0;
-    let travel = 1;
+    let view = 1;
 
     const readScroll = () => {
       const y = scroller ? scroller.scrollTop : window.scrollY;
-      L.target = clamp01((y - stageTop) / travel);
+      L.target = Math.min(TRAVEL, Math.max(0, (y - stageTop) / view));
     };
 
     const tick = (now: number) => {
@@ -325,7 +325,7 @@ function AnimatedStage({ sample, onFail, onOpenMap }: { sample: Sample | null; o
       // fling settles instead of snapping.
       const k = 1 - Math.exp(-dt / 70);
       let p = L.shown < 0 ? L.target : L.shown + (L.target - L.shown) * k;
-      if (Math.abs(L.target - p) < 0.0004) p = L.target;
+      if (Math.abs(L.target - p) < 0.0036) p = L.target;
       L.shown = p;
 
       // While the model or the space is on screen it sways slowly, so the loop
@@ -344,21 +344,21 @@ function AnimatedStage({ sample, onFail, onOpenMap }: { sample: Sample | null; o
         if (Math.abs(o - (L.caption[i] ?? -1)) < 0.002) return;
         L.caption[i] = o;
         el.style.opacity = o.toFixed(3);
-        el.style.transform = `translate3d(0, ${((1 - o) * (p > STOPS[i + 1] - 0.05 ? -18 : 18)).toFixed(1)}px, 0)`;
+        el.style.transform = `translate3d(0, ${((1 - o) * (p > STOPS[i + 1] - 0.45 ? -18 : 18)).toFixed(1)}px, 0)`;
         el.style.visibility = o < 0.01 ? 'hidden' : 'visible';
       });
-      if (barRef.current) barRef.current.style.transform = `scaleX(${p.toFixed(4)})`;
-      // Labels for the opening story: the chart while it stands, then aspirin's
-      // spot from the moment it collapses there until the camera moves.
+      if (barRef.current) barRef.current.style.transform = `scaleX(${(p / TRAVEL).toFixed(4)})`;
+      // Labels: the chart while it stands, then aspirin's spot from the moment
+      // it collapses there until the points swell, and again once its group is lit.
       const st = storyAt(p);
       const labels = [
         smooth(clamp01((st.toChart - 0.75) / 0.25)) * (1 - smooth(clamp01(st.toPoint / 0.2))),
-        smooth(clamp01((st.toPoint - 0.65) / 0.35)) * (1 - smooth(clamp01((p - (STOPS[5] - 0.03)) / 0.03))),
+        smooth(clamp01((st.toPoint - 0.65) / 0.35)) * (1 - smooth(within(p, STOPS[5] - 0.27, STOPS[5]))) + smooth(within(local(p, 6), 0.7, 0.9)),
       ];
-      // Aspirin's spot moves while the space turns and flattens: follow it.
+      // Aspirin's spot moves while the space turns and flattens, and when its group is arranged: follow it.
       // (One transform write; the layout was measured on resize.)
       if (frame && L.layout && L.prep && labels[1] > 0.01 && dotLabelRef.current) {
-        const at = stage.aspirinAt(frame, L.prep.dot);
+        const at = stage.aspirinAt(frame);
         const [dx, dy] = L.toScreen(at.x, at.y);
         dotLabelRef.current.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
       }
@@ -368,7 +368,7 @@ function AnimatedStage({ sample, onFail, onOpenMap }: { sample: Sample | null; o
         el.style.opacity = labels[i].toFixed(3);
         el.style.visibility = labels[i] < 0.01 ? 'hidden' : 'visible';
       });
-      const hint = clamp01(1 - p * 14);
+      const hint = clamp01(1 - p * 1.6);
       if (hintRef.current && hint !== L.hint) {
         L.hint = hint;
         hintRef.current.style.opacity = hint.toFixed(3);
@@ -396,13 +396,12 @@ function AnimatedStage({ sample, onFail, onOpenMap }: { sample: Sample | null; o
 
     // Layout is read here, on resize, and never during scrolling.
     const measure = () => {
-      const view = scroller ? scroller.clientHeight : window.innerHeight;
+      view = scroller ? scroller.clientHeight : window.innerHeight;
       wrap.style.setProperty('--ex-view', `${view}px`);
       const scrollY = scroller ? scroller.scrollTop : window.scrollY;
       const wrapRect = wrap.getBoundingClientRect();
       const origin = scroller ? scroller.getBoundingClientRect().top : 0;
       stageTop = wrapRect.top - origin + scrollY;
-      travel = Math.max(1, view * (SCREENS - 1));
       const { width, height } = sticky.getBoundingClientRect();
       // The captions overlap in one grid cell at the bottom, so the block's
       // height is the tallest caption's (plus its bottom padding).
@@ -411,8 +410,8 @@ function AnimatedStage({ sample, onFail, onOpenMap }: { sample: Sample | null; o
       if (L.prep && width > 0 && height > 0) {
         const layout = layoutFor(width, height, L.prep, captionTop);
         stage.resize(layout);
-        // The camera holds still on the whole map through the opening story, so
-        // the labels' screen positions only change on resize.
+        // The camera holds still on the whole map, so where a place on it is on
+        // screen only changes on resize.
         const { bounds: b, chart } = L.prep;
         const hx = (b.x0 + b.x1) / 2, hy = (b.y0 + b.y1) / 2;
         L.layout = layout;
@@ -469,7 +468,7 @@ function AnimatedStage({ sample, onFail, onOpenMap }: { sample: Sample | null; o
   }, [palette]);
 
   return (
-    <div className="ex-stage" ref={wrapRef} style={{ '--ex-screens': SCREENS } as React.CSSProperties}>
+    <div className="ex-stage" ref={wrapRef} style={{ '--ex-screens': TRAVEL + 1 } as React.CSSProperties}>
       <div className="ex-stage-sticky" ref={stickyRef}>
         <canvas ref={canvasRef} className="ex-canvas ex-stage-canvas" aria-hidden />
         <div className="ex-stage-captions" ref={captionsRef}>
@@ -536,41 +535,56 @@ function AnimatedStage({ sample, onFail, onOpenMap }: { sample: Sample | null; o
   );
 }
 
-/** Reduced motion or no WebGL2: the finished map, drawn once, with the captions as text. */
-function StillStage({ sample, onOpenMap }: { sample: Sample | null; onOpenMap: () => void }) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const theme = useTheme();
+/** Molecules at their places, with a colour for each group. */
+type Picture = { places: Int16Array; group: Uint8Array; inks: string[] };
 
+/** The pictures of the last three beats. */
+function stills({ places, group, molecule, family }: Sample, theme: Theme): Picture[] {
+  const own = molecule?.map.group ?? 0;
+  const inks = GROUP_COLORS[theme];
+  const lit = Array.from({ length: 256 }, (_, g) => (g === own ? inks[own % inks.length] : `${PLAIN_COLOR[theme]}59`));
+  return [
+    { places, group, inks: lit },
+    ...(family ? [family.from, family.to].map((at) => ({ places: at, group: family.group, inks })) : []),
+  ];
+}
+
+function Still({ scale, picture }: { scale: number; picture: Picture }) {
+  const ref = useRef<HTMLCanvasElement | null>(null);
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || !sample) return;
-    // Light theme: rank 1 is dark purple at the start of viridis. Dark: the bright end.
-    const ramp: [number, number] = theme === 'dark' ? [0.85, 0.4] : [0, 0.7];
-    const paint = () =>
-      draw(canvas, sample, { budget: Math.round(sample.count * KEEP_END), order: 'ranked', size: 2, ramp });
-    paint();
-    const obs = new ResizeObserver(paint);
+    const canvas = ref.current;
+    if (!canvas) return;
+    const { places, group, inks } = picture;
+    const obs = new ResizeObserver(() => draw(canvas, places, scale, group, inks, 1.6));
     obs.observe(canvas);
     return () => obs.disconnect();
-  }, [sample, theme]);
+  }, [scale, picture]);
+  return <canvas ref={ref} className="ex-canvas" aria-hidden />;
+}
+
+/** Reduced motion or no WebGL2: the captions as text, with a still image for each of the last three. */
+function StillStage({ sample, onOpenMap }: { sample: Sample | null; onOpenMap: () => void }) {
+  const theme = useTheme();
+  const pictures = useMemo(() => (sample ? stills(sample, theme) : []), [sample, theme]);
 
   return (
     <div className="ex-stage-static">
-      <canvas ref={canvasRef} className="ex-canvas" aria-hidden />
-      <div className="ex-stage-static-text">
-        {BEATS.map((b) => (
+      {BEATS.map((b, i) => {
+        const picture = pictures[i - (BEATS.length - 3)];
+        return (
           <section key={b.title}>
             <h2>{b.title}</h2>
             <p>{b.body}</p>
+            {sample && picture && <Still scale={sample.scale} picture={picture} />}
           </section>
-        ))}
-        <button type="button" className="ex-cta ex-cta-hero" onClick={onOpenMap}>
-          Open the map
-          <span className="ex-cta-arrow" aria-hidden>
-            →
-          </span>
-        </button>
-      </div>
+        );
+      })}
+      <button type="button" className="ex-cta ex-cta-hero" onClick={onOpenMap}>
+        Open the map
+        <span className="ex-cta-arrow" aria-hidden>
+          →
+        </span>
+      </button>
     </div>
   );
 }

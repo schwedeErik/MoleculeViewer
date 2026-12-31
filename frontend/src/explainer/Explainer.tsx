@@ -1,18 +1,10 @@
 import { useEffect, useState } from 'react';
 import { ThemeToggle, Wordmark } from '../ui';
-import { loadSample, type Sample } from './pointCloud';
+import { DATASET, loadSample, type Sample } from './pointCloud';
 import { ScrollStage } from './ScrollStage';
 import './explainer.css';
 
 const BASE = import.meta.env.BASE_URL ?? '/';
-const DATASET = 'pubchem9m';
-
-/*
- * The page is the scroll animation alone. The random-vs-ranked load-order
- * comparison (BudgetComparison.tsx, compare.css) is kept but not shown: it
- * comes back, with a section on how rankings are evaluated, once the new
- * ranking is in. Render it lazily (React.lazy) so its chunk loads only then.
- */
 
 function useReducedMotion(): boolean {
   const [reduced, setReduced] = useState(

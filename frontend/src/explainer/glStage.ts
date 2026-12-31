@@ -17,13 +17,13 @@ export const MOLECULE_YAW_MORPH = MOLECULE_YAW0 + 0.6;
 /**
  * WebGL2 renderer for the explainer's scroll stage.
  *
- * Both point arrays are uploaded to the GPU once. A frame is a handful of
- * uniforms and two draw calls, so scrolling costs the main thread next to
+ * The points are uploaded to the GPU once. A frame is a handful of uniforms
+ * and up to four draw calls, so scrolling costs the main thread next to
  * nothing: no per-point JavaScript, no canvas reallocation, no layout. All
- * motion (the molecule becoming its embedding, collapsing to one point in a
- * 3D embedding space, that space growing around it and flattening into the
- * map, the camera dive, points swelling, the ranked set thinning out) happens
- * in the vertex shader.
+ * motion happens in the vertex shaders: the molecule becoming its embedding,
+ * collapsing to one point in a 3D embedding space, that space growing around
+ * it and flattening into the map (VERT), and the map taking on the colours of
+ * its groups, one of which is grouped again and arranged (GROUP_VERT).
  */
 
 export type Frame = {
@@ -50,16 +50,23 @@ export type Frame = {
   spaceYaw: number;
   /** 0..1: the wireframe box around the space (it makes the depth readable). */
   boxAlpha: number;
-  /** The uniform random sample: the "all nine million" cloud. */
+  /** The sample of the whole map. */
   cloudSize: number;
   cloudAlpha: number;
   /** Alpha of the sparsest cloud points relative to the densest; below 0 the outskirts vanish. */
   sparse: number;
-  /** The real first molecules by rank: what the map actually draws. */
-  rankedSize: number;
-  rankedAlpha: number;
-  /** Share of the ranked array still on screen (0..1); the rest fades out by rank. */
+  /** Share of the cloud on screen (0..1), a random part of it. */
   keep: number;
+  /** 0..1: the cloud takes on the colours of its groups, from the opening molecule outwards. */
+  groups: number;
+  /** 0..1: all groups but the molecule's own fade into the background. */
+  focus: number;
+  /** 0..1: a closer look at the molecule's own group, with more of its members, takes its place. */
+  family: number;
+  /** 0..1: those members take on the colours of the smaller groups they are in ... */
+  split: number;
+  /** ... and move to where arranging puts them. */
+  arrange: number;
 };
 
 export type Layout = {
@@ -75,7 +82,7 @@ export type Layout = {
 };
 
 export type Palette = {
-  /** Five colour stops, rank 1 (or densest) first. */
+  /** Five colour stops, densest first. */
   stops: string[];
   background: string;
   /** Screen blending on dark backgrounds makes dense regions glow; normal blending on light. */
@@ -88,7 +95,30 @@ export type Palette = {
   accent: string;
   /** Thin strokes on the stage (the box around the embedding space). */
   line: string;
+  /** Colours of the groups, as in the app. */
+  groups: string[];
 };
+
+/** Colours handed to the shader; there are as many in theme.ts. */
+const GROUP_INKS = 40;
+
+/** What both vertex shaders need to thin out the cloud and to colour it from the molecule outwards. */
+const SHARED = `
+uniform float u_keep;      // share of the cloud on screen
+uniform vec3 u_colored;    // how far the colours of the groups have come, and the point they start from
+
+float hash(float n) { return fract(sin(n) * 43758.5453123); }
+
+/** A fixed random number of each cloud point: the smaller it is, the longer the point stays. */
+float place(float id) { return hash(id * 0.0613 + 2.9); }
+
+float kept(float id) { return 1.0 - smoothstep(u_keep, u_keep * 1.3 + 0.004, place(id) * 1.004); }
+
+float colored(vec2 p) {
+  float e = clamp(u_colored.x * 1.8 - min(distance(p, u_colored.yz), 1.0) * 0.8, 0.0, 1.0);
+  return e * e * (3.0 - 2.0 * e);
+}
+`;
 
 const VERT = `#version 300 es
 precision highp float;
@@ -118,8 +148,6 @@ uniform vec3 u_aspirin;   // the molecule's own place in that space
 uniform float u_spaceAlpha;
 uniform vec3 u_vecInk[2]; // chart: negative, positive
 uniform vec3 u_dotInk;
-uniform float u_keep;      // ranked set: tones above this fade out
-uniform float u_ranked;    // 1 for the ranked set, 0 for the cloud
 uniform vec3 u_stops[5];
 uniform vec3 u_elem[4];
 uniform float u_thin;     // share of cloud points drawn; big points hide each other anyway
@@ -128,9 +156,7 @@ uniform mat3 u_molRot;    // the model's current orientation
 uniform vec3 u_molFrame;  // model centre (map units) and the map units one model radius spans
 out vec4 v_color;
 out float v_soft;
-
-float hash(float n) { return fract(sin(n) * 43758.5453123); }
-
+${SHARED}
 vec3 palette(float t) {
   float x = clamp(t, 0.0, 0.999) * 4.0;
   int i = int(floor(x));
@@ -246,23 +272,16 @@ void main() {
     t = e5;
   }
 
-  if (u_ranked > 0.5) {
-    // Survivors are the best-ranked; the rest fade out in rank order.
-    float fade = 1.0 - smoothstep(u_keep, u_keep * 1.5 + 0.004, a_tone);
-    alpha *= fade;
-    if (fade <= 0.0) { gl_Position = vec4(2.0, 2.0, 0.0, 1.0); gl_PointSize = 0.0; return; }
-  }
-
   // Sparse outskirts recede a little so the neighbourhoods read first.
-  if (u_ranked < 0.5) {
-    alpha *= mix(1.0, clamp(mix(1.0, u_sparse, a_tone), 0.0, 1.0), t);
-    // Swollen points bury each other, so most of them can be skipped: a fixed
-    // random subset stays, a little more opaque, and the look is unchanged.
-    if (u_thin < 1.0) {
-      if (hash(id * 0.0613 + 2.9) > u_thin) alpha = 0.0;
-      else alpha = min(1.0, alpha / sqrt(u_thin));
-    }
+  alpha *= mix(1.0, clamp(mix(1.0, u_sparse, a_tone), 0.0, 1.0), t);
+  // Swollen points bury each other, so most of them can be skipped: a fixed
+  // random subset stays, a little more opaque, and the look is unchanged.
+  if (u_thin < 1.0) {
+    if (place(id) > u_thin) alpha = 0.0;
+    else alpha = min(1.0, alpha / sqrt(u_thin));
   }
+  // Points that have the colour of their group are drawn by the other shader.
+  alpha *= kept(id) * (1.0 - colored(p));
 
   // The dark theme's glow needs less alpha on the map, not on the lit model.
   float gain = mix(1.0, u_gain, t);
@@ -280,6 +299,69 @@ void main() {
   // threshold) and on a 3x phone.
   v_soft = size > 1.5 ? 1.0 : 0.0;
   v_color = vec4(mix(ink, palette(mix(u_tone.x, u_tone.y, a_tone)), t), alpha * gain);
+}`;
+
+/**
+ * Molecules in the colours of their groups: the cloud, and the members of the
+ * opening molecule's group. Drawn over each other without the glow of the dark
+ * theme, which would turn crowded colours into white.
+ */
+const GROUP_VERT = `#version 300 es
+precision highp float;
+in vec2 a_pos;
+in vec2 a_to;             // members: place after arranging
+in float a_group;
+uniform vec2 u_res;
+uniform float u_dpr;
+uniform vec3 u_cam;
+uniform vec3 u_anchor;
+uniform float u_size;
+uniform float u_alpha;
+uniform bool u_members;   // the members, else the cloud
+uniform float u_own;      // the group the members are from
+uniform float u_focus;
+uniform float u_family;
+uniform float u_split;
+uniform float u_arrange;
+uniform vec3 u_inks[${GROUP_INKS}];
+uniform vec3 u_dim;
+out vec4 v_color;
+out float v_soft;
+${SHARED}
+float ease(float e) { e = clamp(e, 0.0, 1.0); return e * e * (3.0 - 2.0 * e); }
+
+void main() {
+  float id = float(gl_VertexID);
+  vec2 p = a_pos;
+  vec3 ink = u_inks[int(a_group) % ${GROUP_INKS}];
+  float alpha = u_alpha;
+  float size = u_size;
+  if (u_members) {
+    // The first one is the opening molecule, whose label moves along (see aspirinAt).
+    float late = id < 0.5 ? 0.5 : hash(id * 0.2113 + 9.1);
+    ink = mix(u_inks[int(u_own) % ${GROUP_INKS}], ink, ease(u_split * 1.6 - hash(id * 0.0377 + 5.3) * 0.6));
+    float e = ease(u_arrange * 1.5 - late * 0.5);
+    vec2 d = a_to - p;
+    p = mix(p, a_to, e) + vec2(-d.y, d.x) * sin(e * 3.14159265) * (late - 0.5) * 0.25;
+    alpha *= u_family;
+    size *= 1.15 + 0.35 * e; // arranged, they stand farther apart
+  } else {
+    alpha *= colored(p) * kept(id);
+    if (abs(a_group - u_own) < 0.5) {
+      size *= 1.0 + 0.4 * u_focus;
+      alpha *= 1.0 - u_family;
+    } else {
+      ink = mix(ink, u_dim, u_focus);
+      alpha *= mix(1.0, 0.3 - 0.08 * u_family - 0.12 * u_arrange, u_focus);
+    }
+  }
+  if (alpha < 0.004) { gl_Position = vec4(2.0, 2.0, 0.0, 1.0); gl_PointSize = 0.0; return; }
+  float span = u_anchor.z * u_cam.z;
+  vec2 screen = vec2(u_anchor.x + (p.x - u_cam.x) * span, u_anchor.y - (p.y - u_cam.y) * span);
+  gl_Position = vec4(screen.x / u_res.x * 2.0 - 1.0, 1.0 - screen.y / u_res.y * 2.0, 0.0, 1.0);
+  gl_PointSize = max(size * u_dpr, 1.0);
+  v_soft = size > 1.5 ? 1.0 : 0.0;
+  v_color = vec4(ink, alpha);
 }`;
 
 /** The box around the embedding space: its 12 edges, turned and in perspective like the points. */
@@ -373,11 +455,11 @@ export type Prepared = {
   /** Extent of the space's own points; null without space data. */
   spaceBox: { lo: number[]; hi: number[] } | null;
   aspirin: [number, number, number];
-  ranked: Float32Array; // x, y, tone (rank share: 0 = rank 1)
-  count: number;
+  group: Uint8Array; // per cloud point
+  /** The opening molecule's group, and members of it: x, y on the map, x, y after arranging; null without them. */
+  own: number;
+  family: { places: Float32Array; group: Uint8Array } | null;
   bounds: Bounds;
-  /** Centre of the densest neighbourhood, where the camera dives. */
-  focus: { cx: number; cy: number };
 };
 
 /** One pass over the sample on load: normalised positions, density tones, framing. */
@@ -391,8 +473,8 @@ export function prepare(sample: Sample): Prepared {
 
   let x0 = 1, y0 = 1, x1 = 0, y1 = 0;
   for (let i = 0; i < n; i += 1) {
-    const x = sample.random[i * 2] / s;
-    const y = sample.random[i * 2 + 1] / s;
+    const x = sample.places[i * 2] / s;
+    const y = sample.places[i * 2 + 1] / s;
     grid[cellOf(x, y)] += 1;
     if (x < x0) x0 = x;
     if (x > x1) x1 = x;
@@ -401,33 +483,15 @@ export function prepare(sample: Sample): Prepared {
   }
   let max = 1;
   for (let i = 0; i < grid.length; i += 1) if (grid[i] > max) max = grid[i];
-  // Dive target: the busiest 5x5 window, so the camera lands among several
-  // neighbourhoods rather than inside one solid core.
-  let best = 0;
-  let bestSum = -1;
-  for (let cy = 2; cy < cells - 2; cy += 1) {
-    for (let cx = 2; cx < cells - 2; cx += 1) {
-      let sum = 0;
-      for (let dy = -2; dy <= 2; dy += 1) for (let dx = -2; dx <= 2; dx += 1) sum += grid[(cy + dy) * cells + cx + dx];
-      if (sum > bestSum) {
-        bestSum = sum;
-        best = cy * cells + cx;
-      }
-    }
-  }
   const logMax = Math.log1p(max);
 
   const cloud = new Float32Array(n * 3);
-  const ranked = new Float32Array(n * 3);
   for (let i = 0; i < n; i += 1) {
-    const x = sample.random[i * 2] / s;
-    const y = sample.random[i * 2 + 1] / s;
+    const x = sample.places[i * 2] / s;
+    const y = sample.places[i * 2 + 1] / s;
     cloud[i * 3] = x;
     cloud[i * 3 + 1] = y;
     cloud[i * 3 + 2] = 1 - Math.log1p(grid[cellOf(x, y)]) / logMax;
-    ranked[i * 3] = sample.ranked[i * 2] / s;
-    ranked[i * 3 + 1] = sample.ranked[i * 2 + 1] / s;
-    ranked[i * 3 + 2] = i / n;
   }
   const home = { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 };
   const molFrame = { ...home, scale: 0.52 * Math.min(x1 - x0, y1 - y0) };
@@ -463,8 +527,23 @@ export function prepare(sample: Sample): Prepared {
     }
     spaceBox = { lo, hi };
   }
+  let family: Prepared['family'] = null;
+  if (sample.family) {
+    const { from, to, group, count } = sample.family;
+    const places = new Float32Array(count * 4);
+    for (let i = 0; i < count; i += 1) {
+      for (const a of [0, 1]) {
+        places[i * 4 + a] = from[i * 2 + a] / s;
+        places[i * 4 + 2 + a] = to[i * 2 + a] / s;
+      }
+    }
+    family = { places, group };
+  }
   return {
     cloud,
+    group: sample.group,
+    own: sample.molecule?.map.group ?? 0,
+    family,
     space,
     spaceFrame,
     spaceBox,
@@ -477,10 +556,7 @@ export function prepare(sample: Sample): Prepared {
     vec,
     chart,
     dot,
-    ranked,
-    count: n,
     bounds: { x0, y0, x1, y1 },
-    focus: { cx: ((best % cells) + 0.5) / cells, cy: (Math.floor(best / cells) + 0.5) / cells },
   };
 }
 
@@ -633,13 +709,33 @@ function flatPoints(
 }
 
 type Set = { vao: WebGLVertexArrayObject; count: number };
+type Program = { prog: WebGLProgram; u: Record<string, WebGLUniformLocation | null> };
+
+/** A program with its attributes numbered in the order given. */
+function program(gl: WebGL2RenderingContext, vertex: string, fragment: string, attributes: string[]): Program {
+  const prog = gl.createProgram();
+  if (!prog) throw new Error('program');
+  gl.attachShader(prog, compile(gl, gl.VERTEX_SHADER, vertex));
+  gl.attachShader(prog, compile(gl, gl.FRAGMENT_SHADER, fragment));
+  attributes.forEach((name, i) => gl.bindAttribLocation(prog, i, name));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) ?? 'link');
+  const u: Program['u'] = {};
+  const count = gl.getProgramParameter(prog, gl.ACTIVE_UNIFORMS) as number;
+  for (let i = 0; i < count; i += 1) {
+    const name = gl.getActiveUniform(prog, i)!.name.replace('[0]', '');
+    u[name] = gl.getUniformLocation(prog, name);
+  }
+  return { prog, u };
+}
 
 export class GlStage {
   private gl: WebGL2RenderingContext;
   private prog: WebGLProgram;
-  private u: Record<string, WebGLUniformLocation | null> = {};
-  private sets: { cloud: Set; ranked: Set } | null = null;
-  private box: { prog: WebGLProgram; vao: WebGLVertexArrayObject; buf: WebGLBuffer; u: Record<string, WebGLUniformLocation | null> };
+  private u: Program['u'];
+  private sets: { cloud: Set; groups: Set; family: Set | null } | null = null;
+  private grouped: Program;
+  private box: Program & { vao: WebGLVertexArrayObject; buf: WebGLBuffer };
   private hasSpace = false;
   private line: [number, number, number] = [0.5, 0.5, 0.5];
   private bg: [number, number, number] = [0, 0, 0];
@@ -649,6 +745,10 @@ export class GlStage {
   private spaceFrame = { cx: 0.5, cy: 0.5, scale: 0.3 };
   private aspirin: [number, number, number] = [0, 0, 0];
   private aspirinFlat = { x: 0.5, y: 0.5 };
+  /** Where the opening molecule is on the map and after arranging, and its group. */
+  private dot = { x: 0.5, y: 0.5 };
+  private arranged = { x: 0.5, y: 0.5 };
+  private own = 0;
 
   /** Returns null when WebGL2 is unavailable; the caller falls back to a still image. */
   static create(canvas: HTMLCanvasElement): GlStage | null {
@@ -670,84 +770,64 @@ export class GlStage {
 
   private constructor(gl: WebGL2RenderingContext) {
     this.gl = gl;
-    const prog = gl.createProgram();
-    if (!prog) throw new Error('program');
-    gl.attachShader(prog, compile(gl, gl.VERTEX_SHADER, VERT));
-    gl.attachShader(prog, compile(gl, gl.FRAGMENT_SHADER, FRAG));
-    gl.bindAttribLocation(prog, 0, 'a_pos');
-    gl.bindAttribLocation(prog, 1, 'a_tone');
-    gl.bindAttribLocation(prog, 2, 'a_mol');
-    gl.bindAttribLocation(prog, 3, 'a_norm');
-    gl.bindAttribLocation(prog, 4, 'a_vec');
-    gl.bindAttribLocation(prog, 5, 'a_space');
-    gl.bindAttribLocation(prog, 6, 'a_flat');
-    gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) ?? 'link');
-    this.prog = prog;
-    for (const name of [
-      'u_res', 'u_dpr', 'u_cam', 'u_anchor', 'u_size', 'u_alpha',
-      'u_story', 'u_toMap', 'u_aspirinFlat', 'u_spaceRot', 'u_spaceFrame', 'u_aspirin', 'u_spaceAlpha', 'u_vecInk', 'u_dotInk', 'u_keep', 'u_ranked', 'u_stops', 'u_gain', 'u_tone', 'u_sparse', 'u_elem', 'u_molAlpha', 'u_thin', 'u_molRot', 'u_molFrame',
-    ]) {
-      this.u[name] = gl.getUniformLocation(prog, name);
-    }
+    ({ prog: this.prog, u: this.u } = program(gl, VERT, FRAG, ['a_pos', 'a_tone', 'a_mol', 'a_norm', 'a_vec', 'a_space', 'a_flat']));
+    this.grouped = program(gl, GROUP_VERT, FRAG, ['a_pos', 'a_to', 'a_group']);
     gl.disable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
 
-    const boxProg = gl.createProgram();
     const vao = gl.createVertexArray();
     const buf = gl.createBuffer();
-    if (!boxProg || !vao || !buf) throw new Error('box');
-    gl.attachShader(boxProg, compile(gl, gl.VERTEX_SHADER, BOX_VERT));
-    gl.attachShader(boxProg, compile(gl, gl.FRAGMENT_SHADER, BOX_FRAG));
-    gl.bindAttribLocation(boxProg, 0, 'a_corner');
-    gl.linkProgram(boxProg);
-    if (!gl.getProgramParameter(boxProg, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(boxProg) ?? 'link');
+    if (!vao || !buf) throw new Error('box');
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, boxEdges([-1, -1, -1], [1, 1, 1]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
     gl.bindVertexArray(null);
-    const u: Record<string, WebGLUniformLocation | null> = {};
-    for (const name of ['u_res', 'u_cam', 'u_anchor', 'u_spaceRot', 'u_spaceFrame', 'u_line']) u[name] = gl.getUniformLocation(boxProg, name);
-    this.box = { prog: boxProg, vao, buf, u };
+    this.box = { ...program(gl, BOX_VERT, BOX_FRAG, ['a_corner']), vao, buf };
   }
 
   setData(data: Prepared): void {
     const gl = this.gl;
-    const upload = (arr: Float32Array, mol?: { pos: Float32Array; normal: Float32Array; vec: Float32Array; space: Float32Array; flat: Float32Array }): Set => {
+    /** Points with these attributes: the values, and how many of each row belong to which attribute. */
+    const upload = (count: number, ...arrays: [Float32Array | Uint8Array, number[], number[]][]): Set => {
       const vao = gl.createVertexArray();
-      const buf = gl.createBuffer();
-      if (!vao || !buf) throw new Error('buffer');
+      if (!vao) throw new Error('buffer');
       gl.bindVertexArray(vao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-      gl.bufferData(gl.ARRAY_BUFFER, arr, gl.STATIC_DRAW);
-      gl.enableVertexAttribArray(0);
-      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 12, 0);
-      gl.enableVertexAttribArray(1);
-      gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 12, 8);
-      if (mol) {
-        const attach = (data: Float32Array, loc: number, size: number) => {
-          const b = gl.createBuffer();
-          if (!b) throw new Error('buffer');
-          gl.bindBuffer(gl.ARRAY_BUFFER, b);
-          gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-          gl.enableVertexAttribArray(loc);
-          gl.vertexAttribPointer(loc, size, gl.FLOAT, false, size * 4, 0);
-        };
-        attach(mol.pos, 2, 4);
-        attach(mol.normal, 3, 3);
-        attach(mol.vec, 4, 3);
-        attach(mol.space, 5, 4);
-        attach(mol.flat, 6, 2);
+      for (const [values, locations, sizes] of arrays) {
+        const buf = gl.createBuffer();
+        if (!buf) throw new Error('buffer');
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+        gl.bufferData(gl.ARRAY_BUFFER, values, gl.STATIC_DRAW);
+        const type = values instanceof Uint8Array ? gl.UNSIGNED_BYTE : gl.FLOAT;
+        const row = sizes.reduce((a, b) => a + b, 0) * values.BYTES_PER_ELEMENT;
+        let offset = 0;
+        locations.forEach((location, i) => {
+          gl.enableVertexAttribArray(location);
+          gl.vertexAttribPointer(location, sizes[i], type, false, row, offset);
+          offset += sizes[i] * values.BYTES_PER_ELEMENT;
+        });
       }
       gl.bindVertexArray(null);
-      return { vao, count: arr.length / 3 };
+      return { vao, count };
     };
+    const { cloud, group, family } = data;
     this.sets = {
-      cloud: upload(data.cloud, { pos: data.mol, normal: data.molNormal, vec: data.vec, space: data.space, flat: data.flat }),
-      ranked: upload(data.ranked),
+      cloud: upload(
+        group.length,
+        [cloud, [0, 1], [2, 1]],
+        [data.mol, [2], [4]],
+        [data.molNormal, [3], [3]],
+        [data.vec, [4], [3]],
+        [data.space, [5], [4]],
+        [data.flat, [6], [2]]
+      ),
+      groups: upload(group.length, [cloud, [0], [3]], [group, [2], [1]]),
+      family: family && upload(family.group.length, [family.places, [0, 1], [2, 2]], [family.group, [2], [1]]),
     };
+    this.dot = data.dot;
+    this.arranged = family ? { x: family.places[2], y: family.places[3] } : data.dot;
+    this.own = data.own;
     this.molFrame = data.molFrame;
     this.spaceFrame = data.spaceFrame;
     this.hasSpace = data.spaceBox !== null;
@@ -778,6 +858,12 @@ export class GlStage {
     this.line = hexToRgb(p.line);
     this.glow = p.glow;
     gl.uniform1f(this.u.u_gain, p.glow ? 0.42 : 0.8);
+    const inks = new Float32Array(GROUP_INKS * 3);
+    p.groups.slice(0, GROUP_INKS).forEach((hex, i) => inks.set(hexToRgb(hex), i * 3));
+    gl.useProgram(this.grouped.prog);
+    gl.uniform3fv(this.grouped.u.u_inks, inks);
+    gl.uniform3fv(this.grouped.u.u_dim, new Float32Array(this.line));
+    gl.useProgram(this.prog);
     // Dark: YlGnBu's deep-blue end disappears into the page. Light: viridis's yellow end does.
     gl.uniform2f(this.u.u_tone, p.glow ? 0.08 : 0, p.glow ? 0.8 : 0.72);
   }
@@ -813,7 +899,7 @@ export class GlStage {
     gl.uniform3f(this.u.u_cam, f.cx, f.cy, f.zoom);
     gl.uniform3f(this.u.u_anchor, layout.anchorX, layout.anchorY, layout.base);
 
-    if (f.cloudAlpha > 0.003) {
+    if (f.groups < 1) {
       gl.uniform1f(this.u.u_size, f.cloudSize);
       gl.uniform1f(this.u.u_alpha, f.cloudAlpha);
       gl.uniform4f(this.u.u_story, f.toChart, f.toPoint, f.toSpace, f.toFlat);
@@ -821,7 +907,8 @@ export class GlStage {
       gl.uniform2f(this.u.u_aspirinFlat, this.aspirinFlat.x, this.aspirinFlat.y);
       gl.uniform1f(this.u.u_sparse, f.sparse);
       gl.uniform1f(this.u.u_thin, Math.min(1, (3.2 / f.cloudSize) ** 1.5));
-      gl.uniform1f(this.u.u_ranked, 0);
+      gl.uniform1f(this.u.u_keep, f.keep);
+      gl.uniform3f(this.u.u_colored, f.groups, this.dot.x, this.dot.y);
       if (f.toMap < 1) {
         gl.uniformMatrix3fv(this.u.u_molRot, false, rotation(f.yaw));
         gl.uniform3f(this.u.u_molFrame, this.molFrame.cx, this.molFrame.cy, this.molFrame.scale);
@@ -851,27 +938,47 @@ export class GlStage {
       gl.drawArrays(gl.LINES, 0, 24);
       gl.useProgram(this.prog);
     }
-    if (f.rankedAlpha > 0.003) {
-      gl.uniform1f(this.u.u_size, f.rankedSize);
-      gl.uniform1f(this.u.u_alpha, f.rankedAlpha);
-      gl.uniform4f(this.u.u_story, 1, 1, 1, 1);
-      gl.uniform1f(this.u.u_toMap, 1);
-      gl.uniform1f(this.u.u_ranked, 1);
-      gl.uniform1f(this.u.u_keep, f.keep);
-      gl.bindVertexArray(sets.ranked.vao);
-      // Points far past the cut-off are invisible: don't even submit them.
-      const n = Math.min(sets.ranked.count, Math.ceil(sets.ranked.count * Math.min(1, f.keep * 1.5 + 0.004)));
-      gl.drawArrays(gl.POINTS, 0, n);
+    if (f.groups > 0) {
+      const { prog, u } = this.grouped;
+      gl.useProgram(prog);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.uniform2f(u.u_res, layout.w, layout.h);
+      gl.uniform1f(u.u_dpr, layout.dpr);
+      gl.uniform3f(u.u_cam, f.cx, f.cy, f.zoom);
+      gl.uniform3f(u.u_anchor, layout.anchorX, layout.anchorY, layout.base);
+      gl.uniform1f(u.u_keep, f.keep);
+      gl.uniform3f(u.u_colored, f.groups, this.dot.x, this.dot.y);
+      gl.uniform1f(u.u_own, this.own);
+      gl.uniform1f(u.u_focus, f.focus);
+      gl.uniform1f(u.u_family, sets.family ? f.family : 0);
+      gl.uniform1f(u.u_split, f.split);
+      gl.uniform1f(u.u_arrange, f.arrange);
+      gl.uniform1f(u.u_size, f.cloudSize);
+      gl.uniform1f(u.u_alpha, f.cloudAlpha);
+      gl.uniform1i(u.u_members, 0);
+      gl.bindVertexArray(sets.groups.vao);
+      gl.drawArrays(gl.POINTS, 0, sets.groups.count);
+      if (sets.family && f.family > 0) {
+        gl.uniform1i(u.u_members, 1);
+        gl.bindVertexArray(sets.family.vao);
+        gl.drawArrays(gl.POINTS, 0, sets.family.count);
+      }
     }
     gl.bindVertexArray(null);
   }
 
   /**
-   * Where the molecule's point sits, in map units, while the space is on
-   * screen: in the turning 3D space, then in the flat 2D layout, then on
-   * the app's map.
+   * Where the molecule's point sits, in map units: in the turning 3D space,
+   * then in the flat 2D layout, then on the app's map, and at last where
+   * arranging puts it (as in GROUP_VERT).
    */
-  aspirinAt(f: Frame, dot: { x: number; y: number }): { x: number; y: number } {
+  aspirinAt(f: Frame): { x: number; y: number } {
+    const { dot, arranged } = this;
+    if (f.toMap >= 1) {
+      const e = Math.min(1, Math.max(0, f.arrange * 1.5 - 0.25));
+      const t = e * e * (3 - 2 * e);
+      return { x: dot.x + (arranged.x - dot.x) * t, y: dot.y + (arranged.y - dot.y) * t };
+    }
     const R = rotation(f.spaceYaw, SPACE_PITCH);
     const [x, y, z] = this.aspirin;
     const rx = R[0] * x + R[3] * y + R[6] * z;

@@ -17,8 +17,8 @@ export type Molecule = {
   atoms: { x: number; y: number; z: number; el: string }[];
   bonds: { a: number; b: number; order: number }[];
   embedding: { model: string; values: number[] };
-  /** Where the molecule sits on the map, in the sample's 0..1 frame (y up). */
-  map: { dataset: string; rank: number; x: number; y: number };
+  /** Where the molecule sits on the map, in the sample's 0..1 frame (y up), and its group there. */
+  map: { dataset: string; rank: number; x: number; y: number; group: number };
 };
 
 /** Bars per row of the embedding chart; 768 values make four rows. */

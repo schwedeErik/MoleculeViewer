@@ -1,15 +1,15 @@
 {
-  "dataset": "pubchem9m",
-  "count": 12000,
+  "dataset": "pubchem9m_molformer",
+  "count": 11900,
   "scale": 25000,
   "aspirin": [
-    -0.1338,
-    0.61983,
-    -0.15953
+    -0.15171,
+    0.57487,
+    -0.25041
   ],
   "aspirin_flat": [
-    -0.43521,
-    -0.43045
+    -0.45222,
+    -0.38271
   ],
   "model": "ibm-research/MoLFormer-XL-both-10pct",
   "umap": {

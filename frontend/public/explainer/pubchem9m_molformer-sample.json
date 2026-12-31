@@ -1,0 +1,12 @@
+{
+  "dataset": "pubchem9m_molformer",
+  "molecules_total": 8999908,
+  "points": 50000,
+  "scale": 20000,
+  "frame": {
+    "min_x": -12.533465434355474,
+    "min_y": -15.368868705159857,
+    "side": 37.343725803608365
+  },
+  "groups": 41
+}

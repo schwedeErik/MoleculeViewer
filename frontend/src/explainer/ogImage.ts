@@ -5,9 +5,9 @@
  * scripts/og-image.sh; not part of the site.
  */
 import '../styles.css';
-import { RANK_SCALE } from '../theme';
+import { GROUP_COLORS, RANK_SCALE } from '../theme';
 import { GlStage, MOLECULE_YAW0, prepare, type Frame } from './glStage';
-import { loadSample } from './pointCloud';
+import { DATASET, loadSample } from './pointCloud';
 import { MODEL_COLORS } from './ScrollStage';
 
 const W = 1200;
@@ -61,7 +61,7 @@ async function main() {
 
   const canvas = root.querySelector('canvas')!;
   const stage = GlStage.create(canvas);
-  const sample = await loadSample('/', 'pubchem9m');
+  const sample = await loadSample('/', DATASET);
   if (!stage || !sample.molecule) throw new Error('WebGL2 and the molecule are needed');
   const prep = prepare(sample);
   stage.setData(prep);
@@ -75,6 +75,7 @@ async function main() {
     vector: ['#5aa7f0', '#f2a65a'],
     accent: v('--accent'),
     line: v('--ink-2'),
+    groups: GROUP_COLORS.dark,
   });
   // Rendered at twice the image size and shown at 1x: smoother points.
   stage.resize({ w: W, h: H, dpr: 2, anchorX: MODEL.x, anchorY: MODEL.y, base: MODEL.radius / prep.molFrame.scale });
@@ -95,9 +96,12 @@ async function main() {
     cloudSize: 1.5,
     cloudAlpha: 0.85,
     sparse: 0.5,
-    rankedSize: 2.4,
-    rankedAlpha: 0,
     keep: 1,
+    groups: 0,
+    focus: 0,
+    family: 0,
+    split: 0,
+    arrange: 0,
   };
   stage.render(frame);
   document.body.dataset.ready = '1';
