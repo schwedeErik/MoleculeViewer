@@ -36,10 +36,13 @@ holds ``PER_FILE`` molecules, except the last: molecule ``i`` of file ``f`` has 
 ``PER_FILE * f + i``. ``near/<order>/index.json`` gives for every density the box of each file.
 The tile manifests get a ``neighbour_store`` entry that points to it.
 
-Needs the vector files; run it again whenever these are written anew. Tested only on ZINC 250k
-(MoLFormer), where it takes about 2.5 minutes for both load orders; run larger maps on the cluster. Run from ``backend/``:
+Needs the vector files; run it again whenever these are written anew. ZINC 250k (MoLFormer) takes
+about 2.5 minutes for both load orders on a laptop. Run from ``backend/``:
 
     python -m scripts.build_neighbour_lists ../data/maps/zinc250k_mf/app
+
+For maps with millions of molecules, benchmark/slurm/neighbour_lists.slurm does it on the cluster in
+parts (``--part``), two for each load order, and puts them together at the end (``--finish``).
 """
 
 from __future__ import annotations
@@ -63,6 +66,25 @@ MAGIC = b"NTL1"
 PER_FILE = 1024
 # The viewer compares smaller views in full, so it needs no lists for them (EXACT in neighbours.ts).
 SMALLEST = 4000
+
+
+def found(vec: np.ndarray, near: np.ndarray, checked: int = 200) -> float:
+    """Share of the true nearest molecules that are in the lists, on a random sample."""
+    n, k = near.shape
+    rows = np.random.default_rng(0).choice(n, checked, replace=False)
+    asked = vec[rows].astype(np.float32)
+    best = np.full((checked, k), np.inf, np.float32)
+    ids = np.zeros((checked, k), np.int64)
+    for a in range(0, n, 100_000):
+        block = vec[a : a + 100_000].astype(np.float32)
+        dist = (asked**2).sum(1)[:, None] + (block**2).sum(1) - 2 * asked @ block.T
+        here = (rows >= a) & (rows < a + len(block))
+        dist[here, rows[here] - a] = np.inf
+        dist = np.hstack([best, dist])
+        order = np.argpartition(dist, k - 1, axis=1)[:, :k]
+        ids = np.where(order < k, np.take_along_axis(ids, np.minimum(order, k - 1), 1), order - k + a)
+        best = np.take_along_axis(dist, order, 1)
+    return float(np.mean([len(np.intersect1d(ids[i], near[row])) / k for i, row in enumerate(rows)]))
 
 
 def nearest(vec: np.ndarray, k: int, jobs: int) -> np.ndarray:
@@ -104,7 +126,7 @@ def planes(values: np.ndarray, dtype: str) -> bytes:
     return raw.view(np.uint8).reshape(len(values), raw.itemsize).T.tobytes()
 
 
-def write_density(out: Path, xy: np.ndarray, rank: np.ndarray, near: np.ndarray) -> tuple[dict, int]:
+def write_density(out: Path, xy: np.ndarray, rank: np.ndarray, near: np.ndarray, jobs: int) -> tuple[dict, int]:
     """Write the lists of one density; returns its entry in the index and the size of its files."""
     n, k = near.shape
     files = areas(xy)
@@ -115,6 +137,8 @@ def write_density(out: Path, xy: np.ndarray, rank: np.ndarray, near: np.ndarray)
     pairs = np.unique(np.minimum(one, other) * n + np.maximum(one, other))
     one, other = pairs // n, pairs % n
     count = np.bincount(one, minlength=n)
+    if count.max() > 65535:
+        raise SystemExit(f"a molecule has {count.max():,} pairs, more than two bytes can count")
     first = np.concatenate([[0], np.cumsum(count)])
     steps = np.diff(other, prepend=0)
     starts = first[:-1][count > 0]
@@ -144,9 +168,68 @@ def write_density(out: Path, xy: np.ndarray, rank: np.ndarray, near: np.ndarray)
         (out / f"{f}.nt.gz").write_bytes(data)
         return len(data)
 
-    with ThreadPoolExecutor(4) as pool:
+    with ThreadPoolExecutor(jobs) as pool:
         size = sum(pool.map(write, range(len(files))))
     return {"rows": n, "boxes": [outer_box(xy[rows]) for rows in files]}, size
+
+
+def densities(count: int, neighbours: int) -> list[int]:
+    """How many rows of the load order the lists are made for: all, half of them, and so on."""
+    out = []
+    while count > max(SMALLEST, neighbours + 1):
+        out.append(count)
+        count //= 2
+    return out
+
+
+def build(root: Path, tmp: Path, order: str, wanted: list[int], neighbours: int, jobs: int) -> None:
+    """Write the lists of one load order for the wanted densities, each with a file that describes it."""
+    start = time.time()
+    vec, vec_rank, index = read_tree(root / "vectors" / order)
+    xy, rank = load_order(root / order)
+    if index.get("total", index["count"]) != index["count"] or not np.array_equal(vec_rank, rank):
+        raise SystemExit(f"{order}/ and its vectors do not hold the same molecules")
+    for rows in wanted:
+        out = tmp / order / str(rows)
+        if out.exists():
+            shutil.rmtree(out)
+        near = nearest(vec[:rows], neighbours, jobs)
+        share = found(vec[:rows], near)
+        density, size = write_density(out, xy[:rows], rank[:rows], near, jobs)
+        (tmp / order / f"{rows}.json").write_text(json.dumps({**density, "bytes": size}))
+        print(f"{order}, first {rows:,}: {share:.1%} of the nearest found, {size / rows:.0f} bytes per molecule ({time.time() - start:.0f}s)", flush=True)
+
+
+def finish(root: Path, tmp: Path, parts: dict[str, list[int]], neighbours: int) -> None:
+    """Put the densities of all load orders together and point the tile manifests to them."""
+    missing = [f"{order}/{rows}" for order, all_rows in parts.items() for rows in all_rows if not (tmp / order / f"{rows}.json").exists()]
+    if missing:
+        raise SystemExit(f"not built yet: {', '.join(missing)}")
+    for order, all_rows in parts.items():
+        described = [json.loads((tmp / order / f"{rows}.json").read_text()) for rows in all_rows]
+        size = sum(d.pop("bytes") for d in described)
+        content = {
+            "format": FORMAT,
+            "order": order,
+            "count": all_rows[0],
+            "per_file": PER_FILE,
+            "neighbours": neighbours,
+            "path": "{rows}/{file}.nt.gz",
+            "densities": described[::-1],  # sparsest first
+        }
+        (tmp / order / "index.json").write_text(json.dumps(content, separators=(",", ":")))
+        for rows in all_rows:
+            (tmp / order / f"{rows}.json").unlink()
+        print(f"{order}: {sum(len(d['boxes']) for d in described):,} files, {size / 1e6:.1f} MB", flush=True)
+    out = root / "near"
+    if out.exists():
+        shutil.rmtree(out)
+    tmp.rename(out)
+    for order in parts:
+        manifest = root / order / "manifest.json"
+        content = json.loads(manifest.read_text())
+        content["neighbour_store"] = f"../near/{order}/index.json"
+        manifest.write_text(json.dumps(content, indent=2) + "\n")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -154,50 +237,30 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("map", type=Path, help="map folder with vectors/ (see build_vector_tiles.py)")
     ap.add_argument("--neighbours", type=int, default=30, help="nearest molecules looked up for each one")
     ap.add_argument("--jobs", type=int, default=4, help="processors to use")
+    ap.add_argument("--part", type=int, help="do only this part, from 0: two for each load order, all molecules and the thinner densities")
+    ap.add_argument("--finish", action="store_true", help="only put the finished parts together")
     args = ap.parse_args(argv)
-    start = time.time()
 
-    orders = [o for o in ORDERS if (args.map / "vectors" / o / "index.json").exists()]
-    if not orders:
+    parts = {}
+    for order in ORDERS:
+        index = args.map / "vectors" / order / "index.json"
+        if index.exists():
+            parts[order] = densities(json.loads(index.read_text())["count"], args.neighbours)
+            if not parts[order]:
+                raise SystemExit(f"{order}: too few molecules to need lists")
+    if not parts:
         raise SystemExit(f"no vector files in {args.map}")
-    out, tmp = args.map / "near", args.map / "near.partial"
-    if tmp.exists():
-        shutil.rmtree(tmp)
-    for order in orders:
-        vec, vec_rank, index = read_tree(args.map / "vectors" / order)
-        xy, rank = load_order(args.map / order)
-        n = index["count"]
-        if index.get("total", n) != n or not np.array_equal(vec_rank, rank):
-            raise SystemExit(f"{order}/ and its vectors do not hold the same molecules")
-        densities, total, rows = [], 0, n
-        while rows > max(SMALLEST, args.neighbours + 1):
-            near = nearest(vec[:rows], args.neighbours, args.jobs)
-            density, size = write_density(tmp / order / str(rows), xy[:rows], rank[:rows], near)
-            densities.append(density)
-            total += size
-            print(f"{order}, first {rows:,}: {size / rows:.0f} bytes per molecule ({time.time() - start:.0f}s)", flush=True)
-            rows //= 2
-        if not densities:
-            raise SystemExit(f"{order}: too few molecules to need lists")
-        content = {
-            "format": FORMAT,
-            "order": order,
-            "count": n,
-            "per_file": PER_FILE,
-            "neighbours": args.neighbours,
-            "path": "{rows}/{file}.nt.gz",
-            "densities": densities[::-1],  # sparsest first
-        }
-        (tmp / order / "index.json").write_text(json.dumps(content, separators=(",", ":")))
-        print(f"{order}: {sum(len(d['boxes']) for d in densities):,} files, {total / 1e6:.1f} MB", flush=True)
-    if out.exists():
-        shutil.rmtree(out)
-    tmp.rename(out)
-    for order in orders:
-        manifest = args.map / order / "manifest.json"
-        content = json.loads(manifest.read_text())
-        content["neighbour_store"] = f"../near/{order}/index.json"
-        manifest.write_text(json.dumps(content, indent=2) + "\n")
+    tmp = args.map / "near.partial"
+    if args.part is not None:
+        halves = [(order, rows) for order, all_rows in parts.items() for rows in (all_rows[:1], all_rows[1:])]
+        build(args.map, tmp, *halves[args.part], args.neighbours, args.jobs)
+        return 0
+    if not args.finish:
+        if tmp.exists():
+            shutil.rmtree(tmp)
+        for order, all_rows in parts.items():
+            build(args.map, tmp, order, all_rows, args.neighbours, args.jobs)
+    finish(args.map, tmp, parts, args.neighbours)
     return 0
 
 

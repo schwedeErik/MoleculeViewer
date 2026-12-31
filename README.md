@@ -268,7 +268,16 @@ For large views the vectors are a long download. Lists of the 30 most similar mo
 python -m scripts.build_neighbour_lists ../data/maps/zinc250k_mf/app      # after build_vector_tiles
 ```
 
-With them, the groups are formed from the lists and shown first. The vectors follow in the background, and with them the typical structures, the most similar groups and *Arrange*. For 50,000 dots of ZINC 250k (MoLFormer) and a fresh browser, the groups appear after 2.5 to 3 seconds instead of 9 to 11 at 50 Mbit/s, and after 4 instead of 17 at 10 Mbit/s. They are slightly worse, because some similar molecules are off screen or missing: modularity 0.005 to 0.02 lower than from a full search. Close-ups with few dots, where that would cost more, and views of up to 4,000 dots still use only the vectors ([frontend/src/untangle/neighbourStore.ts](frontend/src/untangle/neighbourStore.ts)). The lists take 2.5 minutes and 37 MB for both load orders of ZINC 250k; so far only this map has been tested.
+With them, the groups are formed from the lists and shown first. The vectors follow in the background, and with them the typical structures, the most similar groups and *Arrange*. For 50,000 dots of ZINC 250k (MoLFormer) and a fresh browser, the groups appear after 2.5 to 3 seconds instead of 9 to 11 at 50 Mbit/s, and after 4 instead of 17 at 10 Mbit/s. They are slightly worse, because some similar molecules are off screen or missing: modularity 0.005 to 0.02 lower than from a full search. Close-ups with few dots, where that would cost more, and views of up to 4,000 dots still use only the vectors ([frontend/src/untangle/neighbourStore.ts](frontend/src/untangle/neighbourStore.ts)). The lists take 2.5 minutes and 37 MB for both load orders of ZINC 250k.
+
+Maps with millions of molecules are done on the cluster ([backend/benchmark/slurm/neighbour_lists.slurm](backend/benchmark/slurm/neighbour_lists.slurm)). The lists hold at least 97% of the truly most similar molecules (checked for 200 random ones at each density):
+
+| Map | Molecules | Lists | Time on the cluster | Groups of 50,000 dots with / without lists |
+|---|---|---|---|---|
+| ChEMBL (MoLFormer, clear groups) | 2,332,202 | 322 MB for two load orders | 3 minutes | 1 to 1.5 / 6.5 s |
+| PubChem 9M (MoLFormer) | 8,999,908 | 714 MB | 11 minutes | 1 to 2 / 5.5 s |
+
+The seconds are for a laptop with Intel graphics and the files on the same computer; over the internet the difference is larger, as the lists for such a view are 3 MB and the vectors 20 MB. On these maps, too, the modularity is 0.003 to 0.022 lower than from a full search. ChEMBL (MoLFormer) without clear groups has no lists yet.
 
 The view a map opens with has far more dots than that. It can be coloured by groups of the whole map, worked out once beforehand with the same method:
 
