@@ -904,6 +904,11 @@ input[type='checkbox'] {
   cursor: pointer;
 }
 
+.untangle-move:has(input:disabled) {
+  opacity: 0.55;
+  cursor: default;
+}
+
 .untangle-move input[type='range'] {
   width: 90px;
 }
@@ -1001,6 +1006,14 @@ input[type='checkbox'] {
 .group-card[aria-pressed='true'] {
   border-color: var(--group-color);
   box-shadow: 0 0 0 1px var(--group-color);
+}
+
+.group-card-empty {
+  display: grid;
+  place-items: center;
+  height: 84px;
+  font-size: 12px;
+  color: var(--ink-2);
 }
 
 .group-card-label {

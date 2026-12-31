@@ -3,7 +3,7 @@
 The viewer groups the molecules on screen by their high-dimensional vectors. Shipping
 full embeddings is too much (768 x float16 = 1.5 kB per molecule), and the Deepscatter
 tiles hold up to 50,000 rows each, so one close-up would pull many megabytes. This
-script writes separate, finer quadtrees that are cheap to read for any view.
+script writes separate, finer trees that are cheap to read for any view.
 
 The vectors come from what the map has:
 
@@ -18,23 +18,26 @@ The vectors come from what the map has:
   same neighbours (24.8 % shared with ECFP4 instead of 24.9 %).
 
 Each load order of the map (``ranked``, ``shuffled``) gets its own tree. A node keeps
-the first ``--cap`` rows of its square in that order and passes the rest on to its four
-children. The map draws molecules in the same order up to some row, so the viewer finds
-exactly the dots it shows by reading a view's nodes top-down until that row.
+the first ``--cap`` rows of its area in that order and passes the rest on to two children,
+halved by the median along the longer side. The map draws molecules in the same order up
+to some row, so the viewer finds exactly the dots it shows by reading a view's nodes
+top-down until that row. A file also holds molecules that are not drawn: on the whole of
+ZINC 250k (MoLFormer) 1.3 to 1.6 times as many are read as are drawn. The quadtree with 1000
+per file that was used before (``vtile-v1``, still readable) took about 2.3 times as many;
+in close-ups the two are nearly the same.
 
 Each row carries its own position and rank, so the browser needs nothing from
 the map tiles: ``rank`` is the key of the SMILES store.
 
-Files (``vectors/<order>/<z>/<x>/<y>.vt.gz``), before gzip, little-endian::
+Files (``vectors/<order>/<number>.vt.gz``), before gzip, little-endian::
 
     b"VTL1" | u32 n | u32 dims | ix u32[n] | rank u32[n] | x f32[n] | y f32[n] |
     int8[dims][n]           (``bits`` 8: all first numbers, then all second numbers, ...)
     u8[dims][ceil(n / 8)]   (``bits`` 1: the same, eight molecules per byte, lowest bit first)
 
 ``ix`` is the row in the load order and ascends within a file.
-``vectors/<order>/index.json`` lists every node as ``[z, x, y, n, first_ix]`` together
-with the square the tree divides. The tile manifests get a ``vector_store`` entry
-that points to it.
+``vectors/<order>/index.json`` lists every file as ``[n, first_ix, x0, y0, x1, y1]``, with
+the box its molecules are in. The tile manifests get a ``vector_store`` entry that points to it.
 
 Needs a compact map (``ctile-v1``) with ``embeddings/`` or ``smiles/``. Fingerprints take
 about 2.5 ms per molecule and core: a minute for ZINC 250k, 10 for ChEMBL, 5 core hours
@@ -62,10 +65,9 @@ from pathlib import Path
 
 import numpy as np
 
-FORMAT = "vtile-v1"
+FORMAT = "vtile-v2"
 MAGIC = b"VTL1"
 Q16_MAX = 65535
-MAX_DEPTH = 24
 ORDERS = ("ranked", "shuffled")
 MACCS_KEYS = 166
 
@@ -193,27 +195,30 @@ def fingerprints(root: Path, workers: int, last_rank: int) -> tuple[np.ndarray, 
     return keys, index["base"]
 
 
-def build_tree(xy: np.ndarray, cap: int):
-    """Yield (z, x, y, rows) with rows ascending; the square covers all points."""
-    lo = xy.min(0).astype(np.float64)
-    side = float((xy.max(0).astype(np.float64) - lo).max()) * (1 + 1e-6) or 1.0
-    unit = (xy - lo) / side
-    stack = [(0, 0, 0, np.arange(len(xy)))]
-    nodes = []
+def build_tree(xy: np.ndarray, cap: int) -> list[np.ndarray]:
+    """The rows of each node, ascending; the first node holds the first rows of the map."""
+    nodes, stack = [], [np.arange(len(xy))]
     while stack:
-        z, tx, ty, rows = stack.pop()
-        keep = len(rows) if z == MAX_DEPTH else cap
-        nodes.append((z, tx, ty, rows[:keep]))
-        rest = rows[keep:]
-        if not len(rest):
+        rows = stack.pop()
+        nodes.append(rows[:cap])
+        rest = rows[cap:]
+        if len(rest) <= cap:
+            if len(rest):
+                nodes.append(rest)
             continue
-        cell = np.floor(unit[rest] * 2 ** (z + 1)).astype(np.int64)
-        for cx in (2 * tx, 2 * tx + 1):
-            for cy in (2 * ty, 2 * ty + 1):
-                child = rest[(cell[:, 0] == cx) & (cell[:, 1] == cy)]
-                if len(child):
-                    stack.append((z + 1, cx, cy, child))
-    return nodes, lo, side
+        places = xy[rest]
+        along = places[:, np.argmax(np.ptp(places, axis=0))]
+        half = np.zeros(len(rest), bool)
+        half[np.argpartition(along, len(rest) // 2)[: len(rest) // 2]] = True
+        stack += [rest[~half], rest[half]]
+    return nodes
+
+
+def outer_box(places: np.ndarray) -> list[float]:
+    """x0, y0, x1, y1 around all places, in few digits."""
+    margin = 5e-6
+    lo, hi = places.min(0).astype(np.float64) - margin, places.max(0).astype(np.float64) + margin
+    return [round(float(v), 5) for v in (*lo, *hi)]
 
 
 def encode_file(rows: np.ndarray, xy: np.ndarray, rank: np.ndarray, vec: np.ndarray, dims: int, bits: int) -> bytes:
@@ -240,9 +245,13 @@ def read_tree(root: Path) -> tuple[np.ndarray, np.ndarray, dict]:
     n, dims, bits = index["count"], index["dims"], index["bits"]
     rank, vec = np.empty(n, np.int64), np.empty((n, dims), np.int8)
 
-    def read(node) -> None:
-        z, x, y = node[:3]
-        raw = gzip.decompress((root / str(z) / str(x) / f"{y}.vt.gz").read_bytes())
+    if index["format"] == FORMAT:
+        files = [f"{f}.vt.gz" for f in range(len(index["nodes"]))]
+    else:
+        files = [f"{z}/{x}/{y}.vt.gz" for z, x, y, _, _ in index["nodes"]]
+
+    def read(file: str) -> None:
+        raw = gzip.decompress((root / file).read_bytes())
         m = struct.unpack_from("<I", raw, 4)[0]
         ix = np.frombuffer(raw, "<u4", m, 12)
         rank[ix] = np.frombuffer(raw, "<u4", m, 12 + 4 * m)
@@ -252,7 +261,7 @@ def read_tree(root: Path) -> tuple[np.ndarray, np.ndarray, dict]:
         vec[ix] = columns.T.astype(np.int8)
 
     with ThreadPoolExecutor(4) as pool:
-        list(pool.map(read, index["nodes"]))
+        list(pool.map(read, files))
     return vec, rank, index
 
 
@@ -260,28 +269,25 @@ def write_tree(
     out: Path, order: str, total: int, xy: np.ndarray, rank: np.ndarray, vec: np.ndarray, info: dict, cap: int
 ) -> str:
     """Write the tree of one load order; ``vec`` holds the vectors in that order. Returns a summary."""
-    nodes, lo, side = build_tree(xy, cap)
-    for z, x in {(z, x) for z, x, _, _ in nodes}:
-        (out / str(z) / str(x)).mkdir(parents=True, exist_ok=True)
+    nodes = build_tree(xy, cap)
+    out.mkdir(parents=True)
 
-    def write(node) -> int:
-        z, x, y, rows = node
+    def write(file: int) -> int:
+        rows = nodes[file]
         data = encode_file(rows, xy[rows], rank[rows], vec[rows], info["dims"], info["bits"])
-        (out / str(z) / str(x) / f"{y}.vt.gz").write_bytes(data)
+        (out / f"{file}.vt.gz").write_bytes(data)
         return len(data)
 
     with ThreadPoolExecutor(4) as pool:
-        size = sum(pool.map(write, nodes))
+        size = sum(pool.map(write, range(len(nodes))))
     index = {
         "format": FORMAT,
         "order": order,
         "count": len(xy),
         "total": total,  # molecules on the map; more than count with --rows
         **info,
-        "path": "{z}/{x}/{y}.vt.gz",
-        "origin": [float(lo[0]), float(lo[1])],
-        "side": side,
-        "nodes": [[z, x, y, len(rows), int(rows[0])] for z, x, y, rows in nodes],
+        "path": "{file}.vt.gz",
+        "nodes": [[len(rows), int(rows[0]), *outer_box(xy[rows])] for rows in nodes],
     }
     (out / "index.json").write_text(json.dumps(index, separators=(",", ":")))
     return f"{order}: {len(nodes):,} files, {size / 1e6:.0f} MB"
@@ -291,7 +297,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("map", type=Path, help="map folder with ranked/ or shuffled/, and embeddings/ or smiles/")
     ap.add_argument("--dims", type=int, default=256, help="numbers kept of an embedding")
-    ap.add_argument("--cap", type=int, default=1000, help="molecules per file")
+    ap.add_argument("--cap", type=int, default=500, help="molecules per file")
     ap.add_argument("--rows", type=int, help="only the first rows of the ranked order (of the only order, without ranked/)")
     ap.add_argument("--sample-chunks", type=int, default=24, help="embedding chunks used to fit the PCA")
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2), help="processes for fingerprints")

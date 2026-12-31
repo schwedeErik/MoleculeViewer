@@ -8,6 +8,9 @@
  * that, whoever is similar to my similar ones is probably similar to me: every round looks among
  * the neighbours of the neighbours. The effort per molecule hardly depends on their number.
  *
+ * If many similar pairs are known already (see neighbourStore.ts), these are the start instead of
+ * the trees, and a single round is enough.
+ *
  * Several workers can share the work: a team, of which every member holds all vectors.
  */
 import { DISTANCE_WASM } from './distance.wasm';
@@ -19,6 +22,8 @@ export const EXACT = 4000;
 /** More trees or rounds find more of the true neighbours; these find about 93 %. A team has at most as many members as there are trees. */
 const TREES = 12;
 const ROUNDS = 3;
+/** A molecule with fewer known pairs than this is compared with all others, as its neighbours' neighbours may not lead to the true ones. */
+const FEW = 3;
 /** Molecules in a leaf at most. */
 const LEAF = 64;
 /** Links followed from each molecule: to its neighbours, and up to as many that have it as one. */
@@ -43,11 +48,30 @@ type Rows = { bytes: Uint8Array; width: number; bits: boolean; n: number };
 export type Step =
   /** Answered with the neighbours of the molecules in this part when all pairs are compared, else with those of all molecules that are found in this part of the trees. */
   | { step: 'start'; rows: Rows }
+  /** Some similar molecules are known; answered with neighbours of the molecules in this part, chosen from those. */
+  | { step: 'known'; rows: Rows; links: Links }
   /** The neighbours of all molecules found so far; answered with better ones of the molecules in this part. */
   | { step: 'refine'; found: Found };
 export type Answer = Found;
 /** Gives a step to all members and returns their answers in the order of their parts. */
 export type Team = (step: Step) => Promise<Answer[]>;
+
+/** Molecules linked to each other: those of ``i`` are ``to[first[i]]`` up to ``to[first[i + 1]]``. Every link is in the lists of both. */
+export type Links = { first: Int32Array; to: Int32Array };
+
+/** From pairs of ``n`` molecules, two and two, each pair once. */
+export function linksOf(pairs: Int32Array, n: number): Links {
+  const first = new Int32Array(n + 1);
+  for (const i of pairs) first[i + 1]++;
+  for (let i = 0; i < n; i++) first[i + 1] += first[i];
+  const next = first.slice();
+  const to = new Int32Array(pairs.length);
+  for (let e = 0; e < pairs.length; e += 2) {
+    to[next[pairs[e]]++] = pairs[e + 1];
+    to[next[pairs[e + 1]]++] = pairs[e];
+  }
+  return { first, to };
+}
 
 /** Keep the k smallest of a stream of (distance, id) pairs, ascending. */
 export function insert(dist: Float64Array, ids: Int32Array, size: number, d: number, id: number): number {
@@ -279,6 +303,7 @@ export class Member {
   work(step: Step): Answer {
     if (step.step === 'refine') return this.refine(step.found);
     this.vectors = new Vectors(step.rows);
+    if (step.step === 'known') return this.choose(step.links);
     return step.rows.n <= EXACT ? this.compareAll() : this.growTrees();
   }
 
@@ -300,6 +325,32 @@ export class Member {
         if (results[q] >= far) continue;
         lists.add(p - from, q, results[q]);
         far = lists.far(p - from);
+      }
+    }
+    return lists;
+  }
+
+  private choose({ first, to }: Links): Found {
+    const vectors = this.vectors!;
+    const { n, ids, results } = vectors;
+    const random = randoms(this.part);
+    const [from, end] = this.range();
+    const lists = new Lists(end - from, K);
+    for (let p = from; p < end; p++) {
+      const row = p - from;
+      const known = to.subarray(first[p], first[p + 1]);
+      if (known.length < FEW) {
+        vectors.toAll(p);
+        for (let q = 0; q < n; q++) if (q !== p && results[q] < lists.far(row)) lists.add(row, q | NEW, results[q]);
+        continue;
+      }
+      ids.set(known);
+      vectors.toListed(p, known.length);
+      for (let a = 0; a < known.length; a++) if (results[a] < lists.far(row)) lists.add(row, known[a] | NEW, results[a]);
+      // Every molecule needs a full list; any others do for the start.
+      while (lists.far(row) === FAR) {
+        const q = Math.floor(random() * n);
+        if (q !== p) lists.add(row, q | NEW, vectors.distance(p, q));
       }
     }
     return lists;
@@ -384,7 +435,14 @@ export function alone(): Team {
   return async (step) => [member.work(step)];
 }
 
-export async function nearest(vec: Int8Array, n: number, dims: number, team: Team = alone()): Promise<Neighbours> {
+/** ``pairs`` are similar molecules that are known already, two and two, each pair once. */
+export async function nearest(
+  vec: Int8Array,
+  n: number,
+  dims: number,
+  team: Team = alone(),
+  pairs: Int32Array | null = null
+): Promise<Neighbours> {
   const rows = pack(vec, n, dims);
   if (n <= EXACT) {
     const { index, dist2 } = join(await team({ step: 'start', rows }));
@@ -395,8 +453,17 @@ export async function nearest(vec: Int8Array, n: number, dims: number, team: Tea
   const { bytes, width } = rows;
   const sorted = new Uint8Array(bytes.length);
   order.forEach((i, p) => sorted.set(bytes.subarray(i * width, (i + 1) * width), p * width));
-  let found = merge(await team({ step: 'start', rows: { ...rows, bytes: sorted } }));
-  for (let r = 0; r < ROUNDS; r++) found = join(await team({ step: 'refine', found }));
+  const start = { ...rows, bytes: sorted };
+  let found: Found;
+  if (pairs) {
+    const place = new Int32Array(n);
+    order.forEach((i, p) => (place[i] = p));
+    const links = linksOf(pairs.map((i) => place[i]), n);
+    found = join(await team({ step: 'refine', found: join(await team({ step: 'known', rows: start, links })) }));
+  } else {
+    found = merge(await team({ step: 'start', rows: start }));
+    for (let r = 0; r < ROUNDS; r++) found = join(await team({ step: 'refine', found }));
+  }
 
   const out = { index: new Int32Array(n * K), dist2: new Float64Array(n * K), k: K };
   for (let p = 0; p < n; p++) {

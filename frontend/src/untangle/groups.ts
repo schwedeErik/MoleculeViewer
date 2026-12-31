@@ -26,21 +26,16 @@ const RANDOMNESS = 0.01;
 /** How many similar groups are given for each group. */
 const SIMILAR = 3;
 
+/** A link between two of ``n`` molecules as one number. */
+const linkOf = (i: number, j: number, n: number) => Math.min(i, j) * n + Math.max(i, j);
+
 /**
- * The neighbour graph as an undirected network. Given as finished neighbour lists, since the
- * library's own way from single links takes several times the memory, too much for a large map.
+ * The links as an undirected network. Given as finished neighbour lists, since the library's
+ * own way from single links takes several times the memory, too much for a large map.
  */
-function toNetwork({ index, k }: Neighbours): Network {
-  const n = index.length / k;
-  const links = new Float64Array(n * k);
-  for (let i = 0; i < n; i++) {
-    for (let a = 0; a < k; a++) {
-      const j = index[i * k + a];
-      links[i * k + a] = Math.min(i, j) * n + Math.max(i, j);
-    }
-  }
+function toNetwork(links: Float64Array, n: number): Network {
   links.sort();
-  // Two molecules that list each other still share a single link.
+  // A link given twice counts once: two molecules can both have each other as a neighbour.
   const each = (use: (i: number, j: number) => void) =>
     links.forEach((link, a) => {
       if (a === 0 || link !== links[a - 1]) use(Math.floor(link / n), link % n);
@@ -69,12 +64,25 @@ function toNetwork({ index, k }: Neighbours): Network {
 }
 
 /**
- * With ``most``, the smallest groups join the group they are linked to most until no more
- * than that are left (a group without any links to others stays).
+ * Groups by the neighbours of each molecule. With ``most``, the smallest groups join the group they
+ * are linked to most until no more than that are left (a group without any links to others stays).
  */
-export function findGroups(neighbours: Neighbours, vec: Int8Array, dims: number, most = Infinity): Groups {
-  const n = neighbours.index.length / neighbours.k;
-  const network = toNetwork(neighbours);
+export function findGroups({ index, k }: Neighbours, vec: Int8Array, dims: number, most = Infinity): Groups {
+  const n = index.length / k;
+  const links = new Float64Array(n * k);
+  for (let i = 0; i < n; i++) for (let a = i * k; a < (i + 1) * k; a++) links[a] = linkOf(i, index[a], n);
+  return describe(split(links, n, most), vec, dims);
+}
+
+/** The group of each of ``n`` molecules by pairs of similar ones, two and two. */
+export function groupPairs(pairs: Int32Array, n: number): Int32Array {
+  const links = new Float64Array(pairs.length / 2);
+  for (let e = 0; e < links.length; e++) links[e] = linkOf(pairs[2 * e], pairs[2 * e + 1], n);
+  return split(links, n);
+}
+
+function split(links: Float64Array, n: number, most = Infinity): Int32Array {
+  const network = toNetwork(links, n);
   const leiden = new LeidenAlgorithm();
   // This resolution makes the quality it optimises the standard modularity. The
   // fixed seed gives a view the same groups every time.
@@ -92,25 +100,49 @@ export function findGroups(neighbours: Neighbours, vec: Int8Array, dims: number,
     leiden.removeSmallClustersBasedOnNNodes(network, clustering, sizes[left - most - 1] + 1);
     clustering.removeEmptyClusters();
   }
-  return describe(Int32Array.from(clustering.getClusters()), vec, dims);
+  return Int32Array.from(clustering.getClusters());
 }
 
-/** Orders the groups by size and finds what is typical of them, given the group of each molecule. */
-export function describe(of: Int32Array, vec: Int8Array, dims: number): Groups {
-  const n = of.length;
-  // Largest group first.
+/** Numbers the groups so that the largest comes first; returns their sizes. */
+export function bySize(of: Int32Array): number[] {
   const count = of.reduce((a, b) => Math.max(a, b), 0) + 1;
   const size = new Int32Array(count);
   for (const g of of) size[g]++;
   const order = Array.from(size.keys()).sort((a, b) => size[b] - size[a] || a - b);
   const place = new Int32Array(count);
   order.forEach((g, i) => (place[g] = i));
-  for (let i = 0; i < n; i++) of[i] = place[of[i]];
+  for (let i = 0; i < of.length; i++) of[i] = place[of[i]];
+  return order.map((g) => size[g]);
+}
 
+/**
+ * Groups found from few links can leave out molecules whose neighbours were unknown. Now that all
+ * are known, those in a group smaller than a list of neighbours join the group most of them are in.
+ */
+export function joinSmall(of: Int32Array, { index, k }: Neighbours) {
+  const size = new Int32Array(of.length);
+  for (const g of of) size[g]++;
+  const before = of.slice();
+  before.forEach((own, i) => {
+    if (size[own] >= k) return;
+    const near = Array.from(index.subarray(i * k, (i + 1) * k), (j) => before[j]).filter((g) => size[g] >= k);
+    let most = 0;
+    for (const g of near) {
+      const count = near.filter((h) => h === g).length;
+      if (count > most) [most, of[i]] = [count, g];
+    }
+  });
+}
+
+/** Orders the groups by size and finds what is typical of them, given the group of each molecule. */
+export function describe(of: Int32Array, vec: Int8Array, dims: number): Groups {
+  const n = of.length;
+  const sizes = bySize(of);
+  const count = sizes.length;
   // The member closest to its group's average vector stands for the group.
   const mean = new Float64Array(count * dims);
   for (let i = 0; i < n; i++) {
-    const members = size[order[of[i]]];
+    const members = sizes[of[i]];
     for (let d = 0; d < dims; d++) mean[of[i] * dims + d] += vec[i * dims + d] / members;
   }
   const typical = new Array<number>(count).fill(-1);
@@ -132,7 +164,7 @@ export function describe(of: Int32Array, vec: Int8Array, dims: number): Groups {
     for (let d = 0; d < dims; d++) s += (mean[g * dims + d] - mean[h * dims + d]) ** 2;
     return s;
   };
-  const all = Array.from(size.keys());
+  const all = Array.from(sizes.keys());
   const similar = all.map((g) =>
     all
       .filter((h) => h !== g)
@@ -141,5 +173,5 @@ export function describe(of: Int32Array, vec: Int8Array, dims: number): Groups {
       .slice(0, SIMILAR)
       .map(({ h }) => h)
   );
-  return { of, sizes: order.map((g) => size[g]), typical, similar };
+  return { of, sizes, typical, similar };
 }

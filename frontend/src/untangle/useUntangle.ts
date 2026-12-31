@@ -2,11 +2,13 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { logMaxRank, rankMultiplier } from '../autoDensity';
 import { GROUP_COLORS, type Theme } from '../theme';
 import { chooseColors } from './groupColors';
+import type { Groups } from './groups';
 import { BALANCED, type Goals } from './layout';
 import LayoutWorker from './layout.worker?worker';
-import type { GroupsReply, MoveReply, ProgressReply, WorkerReply, WorkerRequest } from './layout.worker';
+import type { GroupsReply, MoveReply, PairsReply, WorkerReply, WorkerRequest } from './layout.worker';
+import type { NeighbourStore } from './neighbourStore';
 import { UntangleOverlay, readMapView } from './overlay';
-import type { Bounds, Picked, VectorStore } from './vectorStore';
+import type { Bounds, Points, VectorStore } from './vectorStore';
 
 /** The user's choices for how many molecules are grouped at once at most; a fuller view uses a sample of this size. */
 export const LIMITS = [2_000, 5_000, 10_000, 20_000, 50_000, 100_000];
@@ -19,15 +21,15 @@ const SETTLE_MS = 250;
 /** Rounds between two updates of the round's number in the panel. */
 const SHOW_EVERY = 10;
 
-/** A group: how many molecules, the rank of its most typical one, the number of its colour, and the groups most similar to it. */
-export type GroupInfo = { size: number; rank: number; color: number; similar: number[] };
+/** A group: how many molecules, the rank of its most typical one (null while that is not known), the number of its colour, and the groups most similar to it. */
+export type GroupInfo = { size: number; rank: number | null; color: number; similar: number[] };
 
 export type UntangleState = {
   /** This map has vectors. */
   available: boolean;
   phase: 'off' | 'working' | 'on' | 'returning';
   /** What is being done while ``working``. */
-  step: 'loading' | 'comparing' | 'grouping';
+  step: 'lists' | 'loading' | 'comparing' | 'grouping';
   /** Molecules being grouped, once they are loaded. */
   working: number;
   /** The view has moved on since it was grouped. */
@@ -45,6 +47,13 @@ export type UntangleState = {
     groups: GroupInfo[];
     loadMs: number;
     computeMs: number;
+    /**
+     * Groups from prepared lists are shown before the vectors are there. Until then the typical
+     * molecules, the similar groups and the way to rearrange the dots are missing.
+     */
+    details: 'loading' | 'ready' | 'missing';
+    /** Until they were ready, from the start. */
+    detailsMs: number;
   } | null;
   /** Group that is kept standing out, or -1. */
   pinned: number;
@@ -126,13 +135,15 @@ export function useUntangle({
 }) {
   const [state, setState] = useState<UntangleState>(IDLE);
   const store = useRef<VectorStore | null>(null);
+  /** Prepared lists of similar molecules, if the map has them. */
+  const lists = useRef<NeighbourStore | null>(null);
   const overlay = useRef<UntangleOverlay | null>(null);
   const worker = useRef<Worker | null>(null);
   /** The worker is finding groups and would not hear a request to stop. */
   const busy = useRef(false);
   /** Goes up whenever running work should be dropped. */
   const run = useRef(0);
-  const current = useRef<{ points: Picked; group: Int32Array; colors: number[]; bounds: Bounds; budget: number; limit: number } | null>(null);
+  const current = useRef<{ points: Points; group: Int32Array; colors: number[]; bounds: Bounds; budget: number; limit: number } | null>(null);
   const pinned = useRef(-1);
   const settle = useRef<number | undefined>(undefined);
   /** Slider that shows the place in the movement; set directly, not through React, as it changes every frame. */
@@ -154,46 +165,56 @@ export function useUntangle({
   inViewRef.current = inView;
   const loadingRef = useRef(loading);
   loadingRef.current = loading;
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
 
   const patch = useCallback((next: Partial<UntangleState>) => setState((s) => ({ ...s, ...next })), []);
 
+  /** Make sure that the worker listens to the next request. */
+  const interrupt = useCallback(() => {
+    if (!busy.current) return;
+    worker.current?.terminate();
+    worker.current = null;
+    busy.current = false;
+  }, []);
+
   const drop = useCallback(() => {
     run.current++;
-    if (busy.current) {
-      worker.current?.terminate();
-      worker.current = null;
-      busy.current = false;
-    }
+    interrupt();
     active.current = false;
     current.current = null;
     pinned.current = -1;
     overlay.current?.destroy();
     overlay.current = null;
     host.current?.removeAttribute('data-untangled');
-  }, [host]);
+  }, [host, interrupt]);
 
   /** Call when a map is loaded (or gone: null). */
   const setStore = useCallback(
-    (next: VectorStore | null) => {
+    (next: VectorStore | null, nextLists: NeighbourStore | null = null) => {
       drop();
       store.current = next;
+      lists.current = nextLists;
       setState({ ...IDLE, available: next !== null, goals: goals.current });
     },
     [drop]
   );
 
   const ask = useCallback(
-    (request: WorkerRequest & { type: 'groups' }, onProgress: (reply: ProgressReply) => void): Promise<GroupsReply> => {
+    <Request extends WorkerRequest & { type: 'groups' | 'pairs' | 'details' }>(
+      request: Request,
+      onProgress?: () => void
+    ): Promise<Request['type'] extends 'pairs' ? PairsReply : GroupsReply> => {
       const w = (worker.current ??= new LayoutWorker());
       busy.current = true;
       return new Promise((resolve, reject) => {
         const onMessage = ({ data }: MessageEvent<WorkerReply>) => {
           if (data.id !== request.id) return;
-          if (data.type === 'progress') return onProgress(data);
+          if (data.type === 'progress') return onProgress?.();
           w.removeEventListener('message', onMessage);
           busy.current = false;
           if (data.type === 'error') reject(new Error(data.error));
-          else resolve(data as GroupsReply);
+          else resolve(data as Awaited<ReturnType<typeof ask<Request>>>);
         };
         w.addEventListener('message', onMessage);
         w.postMessage(request);
@@ -222,7 +243,11 @@ export function useUntangle({
       patch({ stale, error: null }); // an error was about the earlier view
       // Fetch ahead so the button answers quickly.
       if (!loadingRef.current && (inViewRef.current ?? Infinity) <= AHEAD_IN_VIEW) {
-        store.current.collect(view.bounds, view.maxIx, Math.min(AHEAD, limitRef.current)).catch(() => {});
+        const ahead = async (vectors: VectorStore) => {
+          const listed = await lists.current?.collect(view.bounds, exactRef.current ? null : view.maxIx, limitRef.current);
+          if (!listed) await vectors.collect(view.bounds, view.maxIx, Math.min(AHEAD, limitRef.current));
+        };
+        ahead(store.current).catch(() => {});
       }
     }, SETTLE_MS);
   }, [patch, plot]);
@@ -230,31 +255,17 @@ export function useUntangle({
   // The count follows the detail slider a moment later, and it decides whether to fetch ahead.
   useEffect(onViewChange, [budget, limit, inView, loading, onViewChange]);
 
-  /** Colour the molecules in view by group, in place. */
-  const showGroups = useCallback(async () => {
-    const view = readMapView(plot.current);
-    const el = host.current;
-    if (!view || !el || !store.current) return;
-    const id = ++run.current;
-    const budget = budgetRef.current;
-    const limit = limitRef.current;
-    patch({ phase: 'working', step: 'loading', error: null });
-    try {
-      const t0 = performance.now();
-      const points = await store.current.collect(view.bounds, exactRef.current ? null : view.maxIx, limit);
-      if (id !== run.current) return;
-      if (points.n < MIN_POINTS) {
-        throw new Error(points.partly ? 'Too few dots here have fingerprints yet: zoom out a little.' : 'Too few dots in view to group.');
-      }
-      const t1 = performance.now();
-      const { n, dims, vec, xy } = points;
-      patch({ step: 'comparing', working: n });
-      const reply = await ask({ id, type: 'groups', n, dims, vec, xy, width: view.bounds.x[1] - view.bounds.x[0] }, () => {
-        if (id === run.current) patch({ step: 'grouping' });
-      });
-      if (id !== run.current) return;
-      const t2 = performance.now();
-      const { groups, neighbours, k } = reply;
+  /** Draw the groups, with the details that are known. */
+  const present = useCallback(
+    (
+      points: Points,
+      groups: Omit<Groups, 'typical'> & { typical: number[] | null },
+      { neighbours, k }: Pick<GroupsReply, 'neighbours' | 'k'>,
+      from: { bounds: Bounds; budget: number; limit: number },
+      times: Pick<NonNullable<UntangleState['result']>, 'loadMs' | 'computeMs' | 'details' | 'detailsMs'>
+    ) => {
+      const el = host.current;
+      if (!el) return;
       const old = current.current;
       /** Earlier group of a molecule. */
       const before = new Map(old ? Array.from(old.points.rank, (rank, i) => [rank, old.group[i]] as const) : []);
@@ -271,7 +282,7 @@ export function useUntangle({
       const most = Math.max(...count);
       pinned.current = 2 * most > count.reduce((a, b) => a + b, 0) ? count.indexOf(most) : -1;
 
-      current.current = { points, group: groups.of, colors, bounds: view.bounds, budget, limit };
+      current.current = { points, group: groups.of, colors, ...from };
       overlay.current ??= new UntangleOverlay(
         el,
         () => readMapView(plot.current),
@@ -281,48 +292,110 @@ export function useUntangle({
         }
       );
       const logMax = logMaxRank(maxRank.current ?? 2);
+      overlay.current.pin(pinned.current);
       overlay.current.show({
-        from: xy,
-        to: xy,
-        colors: colors.map((c) => groupColor(theme, c)),
+        from: points.xy,
+        to: points.xy,
+        colors: colors.map((c) => groupColor(themeRef.current, c)),
         sizes: Float32Array.from(points.rank, (rank) => rankMultiplier(rank, logMax)),
         group: groups.of,
         similar: groups.similar,
         neighbours,
         k
       });
-      overlay.current.pin(pinned.current);
       el.setAttribute('data-untangled', 'groups');
       active.current = true;
       patch({
         phase: 'on',
-        stale: false,
         move: 'off',
         shares: null,
         pinned: pinned.current,
         result: {
-          shown: n,
+          shown: points.n,
           complete: points.complete,
           whole: points.whole,
           top: points.top,
           groups: groups.sizes.map((size, g) => ({
             size,
-            rank: points.rank[groups.typical[g]],
+            rank: groups.typical && points.rank[groups.typical[g]],
             color: colors[g],
-            similar: groups.similar[g]
+            similar: groups.similar[g] ?? []
           })),
-          loadMs: t1 - t0,
-          computeMs: t2 - t1
+          ...times
         }
       });
-      onViewChange(); // the view may have moved while this was computed
+    },
+    [host, maxRank, patch, plot]
+  );
+
+  /** Colour the molecules in view by group, in place. */
+  const showGroups = useCallback(async () => {
+    const view = readMapView(plot.current);
+    const vectors = store.current;
+    if (!view || !host.current || !vectors) return;
+    const id = ++run.current;
+    interrupt(); // details of the last view may still be on their way
+    const { bounds } = view;
+    const width = bounds.x[1] - bounds.x[0];
+    const from = { bounds, budget: budgetRef.current, limit: limitRef.current };
+    const maxIx = exactRef.current ? null : view.maxIx;
+    patch({ phase: 'working', step: lists.current ? 'lists' : 'loading', error: null });
+    /** The groups are on screen, and only details are missing. */
+    let shown = false;
+    try {
+      const start = performance.now();
+      const listed = await lists.current?.collect(bounds, maxIx, from.limit).catch((e) => {
+        console.warn('Grouping without the prepared lists', e);
+        return null;
+      });
+      if (id !== run.current) return;
+      if (listed) {
+        const { n, xy, links: pairs, ix } = listed;
+        const loadMs = performance.now() - start;
+        patch({ step: 'grouping', working: n });
+        const { of, sizes } = await ask({ id, type: 'pairs', n, pairs });
+        if (id !== run.current) return;
+        const times = { loadMs, computeMs: performance.now() - start - loadMs };
+        const nothing = { neighbours: new Int32Array(0), k: 0 };
+        patch({ stale: false });
+        present(listed, { of, sizes, typical: null, similar: [] }, nothing, from, { ...times, details: 'loading', detailsMs: 0 });
+        shown = true;
+        onViewChange(); // the view may have moved while this was computed
+        const { dims, vec } = await vectors.vectorsOf(bounds, ix);
+        if (id !== run.current) return;
+        const reply = await ask({ id, type: 'details', n, dims, vec, xy, width });
+        if (id !== run.current) return;
+        present(listed, reply.groups, reply, from, { ...times, details: 'ready', detailsMs: performance.now() - start });
+        return;
+      }
+      patch({ step: 'loading' });
+      const points = await vectors.collect(bounds, maxIx, from.limit);
+      if (id !== run.current) return;
+      if (points.n < MIN_POINTS) {
+        throw new Error(points.partly ? 'Too few dots here have fingerprints yet: zoom out a little.' : 'Too few dots in view to group.');
+      }
+      const loadMs = performance.now() - start;
+      const { n, dims, vec, xy } = points;
+      patch({ step: 'comparing', working: n });
+      const reply = await ask({ id, type: 'groups', n, dims, vec, xy, width }, () => {
+        if (id === run.current) patch({ step: 'grouping' });
+      });
+      if (id !== run.current) return;
+      const detailsMs = performance.now() - start;
+      patch({ stale: false });
+      present(points, reply.groups, reply, from, { loadMs, computeMs: detailsMs - loadMs, details: 'ready', detailsMs });
+      onViewChange();
     } catch (e) {
       if (id !== run.current) return;
       console.warn('Grouping failed', e);
+      if (shown) {
+        setState((s) => ({ ...s, result: s.result && { ...s.result, details: 'missing' } }));
+        return;
+      }
       drop();
       patch({ ...OFF, error: e instanceof Error ? e.message : String(e) });
     }
-  }, [ask, drop, host, maxRank, onViewChange, patch, plot, theme]);
+  }, [ask, drop, host, interrupt, onViewChange, patch, plot, present]);
 
   /** Give up finding groups. */
   const cancel = useCallback(() => {

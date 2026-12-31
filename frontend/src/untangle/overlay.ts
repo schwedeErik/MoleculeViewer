@@ -154,10 +154,12 @@ export class UntangleOverlay {
     this.alpha = 1;
     this.hovered = -1;
     this.card = -1;
-    this.focused = -1;
+    // A group that is kept stands out at once, so that nothing flickers when only details have changed.
+    this.focused = this.pinned;
+    this.next = { group: this.pinned, since: 0 };
     this.members = points.colors.map(() => []);
     points.group.forEach((g, i) => this.members[g].push(i));
-    this.emphasis = points.colors.map(() => 0);
+    this.emphasis = points.colors.map((_, g) => Number(g === this.pinned));
     this.prepareLayer();
     this.setProgress(0);
     this.drawn = '';
