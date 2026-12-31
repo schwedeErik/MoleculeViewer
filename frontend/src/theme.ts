@@ -65,6 +65,9 @@ export const RANK_SCALE: Record<Theme, { range: string; stops: string[] }> = {
   dark: { range: 'ylgnbu', stops: ['#ffffd9', '#c7e9b4', '#41b6c4', '#225ea8', '#0b2a6f'] }
 };
 
+/** Colour of all molecules where neither groups nor a rank give them one. */
+export const PLAIN_COLOR: Record<Theme, string> = { light: '#5b6673', dark: '#8a96a3' };
+
 /**
  * Colours for the groups of similar molecules in a view, enough for every group.
  * The first six are from the Okabe-Ito palette (distinguishable with colour

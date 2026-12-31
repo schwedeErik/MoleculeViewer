@@ -66,6 +66,44 @@ def neighbours(vec: np.ndarray, jobs: int) -> np.ndarray:
     return near.astype("<i4")
 
 
+def bundle(code: Path) -> None:
+    """The viewer's grouping code as one file for Node."""
+    subprocess.run(["npx", "--no-install", "esbuild", "src/untangle/groups.ts", "--bundle", "--platform=node", "--format=cjs",
+                    f"--outfile={code.resolve()}", "--log-level=error"], cwd=FRONTEND, check=True)
+    # A plain JavaScript array of more than 33 million entries turns into a slow and huge lookup
+    # table. The Leiden library makes some with one entry per link; a typed array does the same job.
+    library = code.read_text()
+    slow = "new Array(this.nEdges)"
+    if slow not in library:
+        raise SystemExit("networkanalysis-ts changed: check how it stores the links of a network")
+    code.write_text(library.replace(slow, "new Float64Array(this.nEdges)"))
+
+
+def run_groups(folder: Path, code: Path, dims: int, most: int, memory_mb: int = 6144) -> tuple[bytes, dict]:
+    """Group of every molecule and the list of groups, from the files ``near`` and ``vec`` in the folder."""
+    (folder / "run.cjs").write_text(NODE)
+    subprocess.run(["node", f"--max-old-space-size={memory_mb}", str(folder / "run.cjs"), str(code.resolve()), str(folder), str(dims), str(most)], check=True)
+    of, found = (folder / "of").read_bytes(), json.loads((folder / "rest.json").read_text())
+    if len(found["sizes"]) > 255:
+        raise SystemExit(f"{len(found['sizes'])} groups without links to each other: too many for one byte")
+    return of, found
+
+
+def write_groups(out: Path, base: int, of: bytes, found: dict) -> None:
+    """``groups.u8.gz`` and ``index.json``; ``of`` and ``found["typical"]`` count molecules by rank, from 0."""
+    (out / "groups.u8.gz").write_bytes(gzip.compress(of, mtime=0))
+    (out / "index.json").write_text(json.dumps({
+        "format": FORMAT,
+        "base": base,
+        "count": len(of),
+        "path": "groups.u8.gz",
+        "groups": [
+            {"size": size, "rank": base + typical, "similar": similar}
+            for size, typical, similar in zip(found["sizes"], found["typical"], found["similar"])
+        ],
+    }, separators=(",", ":")))
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("map", type=Path, help="map folder with vectors/ next to ranked/ or shuffled/")
@@ -96,39 +134,16 @@ def main(argv: list[str] | None = None) -> int:
         vec.tofile(f"{tmp}/vec")
         del vec, rank  # the next step needs the memory
         done("neighbours found")
-        code = f"{tmp}/groups.cjs"
-        subprocess.run(["npx", "--no-install", "esbuild", "src/untangle/groups.ts", "--bundle", "--platform=node", "--format=cjs",
-                        f"--outfile={code}", "--log-level=error"], cwd=FRONTEND, check=True)
-        # A plain JavaScript array of more than 33 million entries turns into a slow and huge lookup
-        # table. The Leiden library makes some with one entry per link; a typed array does the same job.
-        library = Path(code).read_text()
-        slow = "new Array(this.nEdges)"
-        if slow not in library:
-            raise SystemExit("networkanalysis-ts changed: check how it stores the links of a network")
-        Path(code).write_text(library.replace(slow, "new Float64Array(this.nEdges)"))
-        Path(f"{tmp}/run.cjs").write_text(NODE)
-        subprocess.run(["node", "--max-old-space-size=6144", f"{tmp}/run.cjs", code, tmp, str(index["dims"]), str(args.most)], check=True)
-        of = Path(f"{tmp}/of").read_bytes()
-        found = json.loads(Path(f"{tmp}/rest.json").read_text())
-    if len(found["sizes"]) > 255:
-        raise SystemExit(f"{len(found['sizes'])} groups without links to each other: too many for one byte")
+        code = Path(tmp) / "groups.cjs"
+        bundle(code)
+        of, found = run_groups(Path(tmp), code, index["dims"], args.most)
     done(f"{len(found['sizes'])} groups of {min(found['sizes']):,} to {max(found['sizes']):,} molecules")
 
     out, partial = args.map / "groups", args.map / "groups.partial"
     if partial.exists():
         shutil.rmtree(partial)
     partial.mkdir()
-    (partial / "groups.u8.gz").write_bytes(gzip.compress(of, mtime=0))
-    (partial / "index.json").write_text(json.dumps({
-        "format": FORMAT,
-        "base": base,
-        "count": len(of),
-        "path": "groups.u8.gz",
-        "groups": [
-            {"size": size, "rank": base + typical, "similar": similar}
-            for size, typical, similar in zip(found["sizes"], found["typical"], found["similar"])
-        ],
-    }, separators=(",", ":")))
+    write_groups(partial, base, of, found)
     if out.exists():
         shutil.rmtree(out)
     partial.rename(out)

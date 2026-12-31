@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { rankMultiplier } from '../autoDensity';
+import { logMaxRank, rankMultiplier } from '../autoDensity';
 import { GROUP_COLORS, type Theme } from '../theme';
 import { chooseColors } from './groupColors';
 import { BALANCED, type Goals } from './layout';
@@ -242,7 +242,7 @@ export function useUntangle({
           if (slider.current) slider.current.value = String(t);
         }
       );
-      const logMax = Math.log(Math.max(2, maxRank.current ?? 2));
+      const logMax = logMaxRank(maxRank.current ?? 2);
       overlay.current.show({
         from: xy,
         to: xy,
