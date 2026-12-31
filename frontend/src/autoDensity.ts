@@ -10,20 +10,29 @@
  * area; opacity is chosen so that the densest cells just saturate.
  */
 
-/** Size multiplier by rank: the most representative molecules are drawn larger. */
+/**
+ * Size multiplier by rank: the most representative molecules are drawn larger.
+ * On a map without a ranking (``maxRank`` 0) all have the same size.
+ */
 export const RANK_SIZE_RANGE: [number, number] = [2.4, 0.8];
 
 export function rankSizeEncoding(maxRank: number) {
   return {
     field: 'rank',
     domain: [1, Math.max(2, maxRank)],
-    range: RANK_SIZE_RANGE,
+    range: maxRank ? RANK_SIZE_RANGE : [1, 1],
     transform: 'log'
   };
 }
 
+/** ``maxRank`` as ``rankMultiplier`` wants it; 0 without a ranking. */
+export function logMaxRank(maxRank: number): number {
+  return maxRank ? Math.log(Math.max(2, maxRank)) : 0;
+}
+
 export function rankMultiplier(rank: number, logMax: number): number {
-  const t = logMax > 0 ? Math.log(Math.max(1, rank)) / logMax : 0;
+  if (!logMax) return 1;
+  const t = Math.log(Math.max(1, rank)) / logMax;
   return RANK_SIZE_RANGE[0] + (RANK_SIZE_RANGE[1] - RANK_SIZE_RANGE[0]) * Math.min(1, t);
 }
 
@@ -131,7 +140,7 @@ export function computeAutoPrefs(
   const cols = Math.ceil(width / CELL);
   const rows = Math.ceil(height / CELL);
   const cellWeight = new Float32Array(cols * rows); // Σ multiplier² per cell
-  const logMax = Math.log(Math.max(2, maxRank));
+  const logMax = logMaxRank(maxRank);
   let sumM2 = 0;
   let inView = 0;
 

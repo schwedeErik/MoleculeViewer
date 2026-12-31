@@ -13,7 +13,7 @@ import { SmilesStructure } from './SmilesStructure';
 import { compactTileProxy, groupNames } from './compactTiles';
 import { loadSmilesStore, type SmilesStore } from './smilesStore';
 import { useAppStore } from './store';
-import { MAP_COLORS, RANK_SCALE, rankGradient, useTheme, type Theme } from './theme';
+import { MAP_COLORS, PLAIN_COLOR, RANK_SCALE, rankGradient, useTheme, type Theme } from './theme';
 import { BackIcon, CloseIcon, ThemeToggle, Wordmark } from './ui';
 import {
   computeAutoPrefs,
@@ -100,11 +100,14 @@ function readLiveMaxIx(plot: InstanceType<typeof Scatterplot> | null): number | 
   return typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : null;
 }
 
-/** Colours of the map: by group, one of them standing out if ``chosen``, or by rank when there is no overview. */
+/**
+ * Colours of the map: by group, one of them standing out if ``chosen``, or by rank when there is
+ * no overview. A map without a ranking (``maxRank`` 0) then has one colour.
+ */
 function colorEncoding(theme: Theme, maxRank: number, overview: Overview | null, chosen = -1) {
-  return overview
-    ? { field: 'group', domain: groupNames(overview), range: overviewColors(overview, theme, chosen) }
-    : { field: 'rank', domain: [1, Math.max(2, maxRank)], range: RANK_SCALE[theme].range, transform: 'log' };
+  if (overview) return { field: 'group', domain: groupNames(overview), range: overviewColors(overview, theme, chosen) };
+  const range = maxRank ? RANK_SCALE[theme].range : [PLAIN_COLOR[theme], PLAIN_COLOR[theme]];
+  return { field: 'rank', domain: [1, Math.max(2, maxRank)], range, transform: 'log' };
 }
 
 /**
@@ -151,11 +154,13 @@ function structureSvgUrl(slug: string, moleculeId: number, width: number, height
 /** Hover tooltip: RDKit SVG from backend, or client-side SmilesDrawer when tiles include SMILES. */
 function MoleculeTooltip({
   hover,
+  ranked,
   structureUrl,
   areaWidth,
   areaHeight
 }: {
   hover: HoverInfo;
+  ranked: boolean;
   structureUrl: string | null;
   areaWidth: number;
   areaHeight: number;
@@ -207,7 +212,7 @@ function MoleculeTooltip({
         </div>
       )}
       <div className="tooltip-meta">
-        <span>Rank {hover.rank.toLocaleString()}</span>
+        {ranked && <span>Rank {hover.rank.toLocaleString()}</span>}
         {hover.id != null && <span className="mono">id {hover.id}</span>}
       </div>
     </div>
@@ -329,6 +334,11 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   const [datasets, setDatasets] = useState<DatasetInfo[]>([]);
   const [lodLevel, setLodLevel] = useState(DEFAULT_LOD_LEVEL);
   const [order, setOrder] = useState<TileOrder>('ranked');
+  const activeDataset = datasets.find((d) => d.slug === datasetSlug);
+  const ordersAvailable = activeDataset?.deepscatter_orders ?? [];
+  const tilesReady = Boolean(datasetSlug && ordersAvailable.includes(order));
+  /** Without a ranking the molecules only come in one random order; their rank is just a number. */
+  const ranked = ordersAvailable.includes('ranked');
   const [pointSize, setPointSize] = useState(1);
   const pointSizeRef = useRef(pointSize);
   pointSizeRef.current = pointSize;
@@ -345,7 +355,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   colorByRef.current = colorBy;
   /** Groups of the whole map, for the maps that have them. */
   const [overview, setOverview] = useState<Overview | null>(null);
-  const shownOverview = colorBy === 'groups' ? overview : null;
+  const shownOverview = colorBy === 'groups' || !ranked ? overview : null;
   /** Group of the whole map whose drawing is under the pointer, and the one the user clicked; -1 for none. */
   const [focusedGroup, setFocusedGroup] = useState(-1);
   const [pinnedGroup, setPinnedGroup] = useState(-1);
@@ -381,9 +391,6 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
     max_rank: number;
   } | null>(null);
 
-  const activeDataset = datasets.find((d) => d.slug === datasetSlug);
-  const ordersAvailable = activeDataset?.deepscatter_orders ?? [];
-  const tilesReady = Boolean(datasetSlug && ordersAvailable.includes(order));
 
   const refreshStatus = useCallback(() => {
     setLiveIx(readLiveMaxIx(plotRef.current));
@@ -609,6 +616,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
 
         const sourceUrl = deepscatterTilesUrl(datasetSlug, order);
 
+        if (!ranked) maxRank = 0;
         await plot.plotAPI({
           source_url: sourceUrl,
           max_points: startMaxPoints,
@@ -621,7 +629,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
           encoding: {
             x: { field: 'x', transform: 'literal' },
             y: { field: 'y', transform: 'literal' },
-            color: colorEncoding(themeRef.current, maxRank, colorByRef.current === 'groups' ? groups : null),
+            color: colorEncoding(themeRef.current, maxRank, colorByRef.current === 'groups' || !ranked ? groups : null),
             size: rankSizeEncoding(maxRank)
           }
         });
@@ -758,7 +766,8 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   }, [maxPoints, pointSize, plotReady, refreshStatus, applyAutoDensity]);
 
   // Recolour the map when the theme or what the colours mean changes, or a group is to stand out.
-  // Under the groups of a single view it goes back to the rank: two sets of groups would mix.
+  // Under the groups of a single view it goes back to the rank (or to one colour): two sets of
+  // groups would mix.
   const viewGrouped = untangle.state.phase === 'on';
   const chosenGroup = focusedGroup >= 0 ? focusedGroup : pinnedGroup;
   useEffect(() => {
@@ -849,7 +858,7 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
   }
 
   /** Heads the legend of the maps that can be coloured in two ways. */
-  const colorSwitch = overview && (
+  const colorSwitch = overview && ranked && (
     <div
       className="color-switch"
       title="Groups: molecules that are really similar share a colour, worked out for the whole map. Rank: how representative a molecule is."
@@ -908,36 +917,43 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
           )}
         </div>
 
-        <div
-          className="toolbar-group"
-          title="Ranked: representative molecules load first. Shuffled: the same molecules in random order, as a baseline for comparison."
-        >
-          <span className="toolbar-label" id="order-label">
-            Load order
-          </span>
-          <div className="segmented" role="group" aria-labelledby="order-label">
-            <button
-              type="button"
-              aria-pressed={order === 'ranked'}
-              disabled={!ordersAvailable.includes('ranked')}
-              onClick={() => setOrder('ranked')}
-            >
-              Ranked
-            </button>
-            <button
-              type="button"
-              aria-pressed={order === 'shuffled'}
-              disabled={!ordersAvailable.includes('shuffled')}
-              onClick={() => setOrder('shuffled')}
-            >
-              Shuffled
-            </button>
+        {ranked && (
+          <div
+            className="toolbar-group"
+            title="Ranked: representative molecules load first. Shuffled: the same molecules in random order, as a baseline for comparison."
+          >
+            <span className="toolbar-label" id="order-label">
+              Load order
+            </span>
+            <div className="segmented" role="group" aria-labelledby="order-label">
+              <button
+                type="button"
+                aria-pressed={order === 'ranked'}
+                disabled={!ordersAvailable.includes('ranked')}
+                onClick={() => setOrder('ranked')}
+              >
+                Ranked
+              </button>
+              <button
+                type="button"
+                aria-pressed={order === 'shuffled'}
+                disabled={!ordersAvailable.includes('shuffled')}
+                onClick={() => setOrder('shuffled')}
+              >
+                Shuffled
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
         <label
           className="toolbar-group"
-          title="How many molecules to show in the current view. Molecules load in rank order, so a low target shows only the most representative ones."
+          title={
+            'How many molecules to show in the current view. ' +
+            (ranked
+              ? 'Molecules load in rank order, so a low target shows only the most representative ones.'
+              : 'Molecules load in random order, so a low target shows a fair sample.')
+          }
         >
           <span className="toolbar-label">Detail</span>
           <input
@@ -957,7 +973,11 @@ export function DeepscatterView({ onBack, onOpenLegacyMvt }: DeepscatterViewProp
 
         <label
           className="toolbar-group"
-          title="Point size and opacity adapt to how densely points fill the screen; top-ranked molecules are drawn larger. Use this to fine-tune."
+          title={
+            'Point size and opacity adapt to how densely points fill the screen' +
+            (ranked ? '; top-ranked molecules are drawn larger' : '') +
+            '. Use this to fine-tune.'
+          }
         >
           <span className="toolbar-label">Point size</span>
           <input
@@ -1067,6 +1087,7 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
           <MoleculeTooltip
             key={hover.key}
             hover={hover}
+            ranked={ranked}
             structureUrl={
               hover.smiles?.trim() || hover.id == null
                 ? null
@@ -1113,8 +1134,12 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
               </div>
             ) : null}
             <dl className="detail-facts">
-              <dt>Rank</dt>
-              <dd>{selected.rank.toLocaleString()}</dd>
+              {ranked && (
+                <>
+                  <dt>Rank</dt>
+                  <dd>{selected.rank.toLocaleString()}</dd>
+                </>
+              )}
               {selected.id > 0 && (
                 <>
                   <dt>Id</dt>
@@ -1203,7 +1228,7 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
 
         {plotReady && shownOverview && !viewGrouped && (
           <GroupsPanel
-            overview={colorSwitch}
+            overview={colorSwitch || true}
             apart={shownOverview.apart}
             groups={shownOverview.groups}
             pinned={pinnedGroup}
@@ -1213,7 +1238,7 @@ python -m scripts.build_deepscatter_tiles --dataset ${datasetSlug ?? 'zinc10k'} 
           />
         )}
 
-        {plotReady && maxRankShown > 0 && !viewGrouped && !shownOverview && (
+        {plotReady && ranked && maxRankShown > 0 && !viewGrouped && !shownOverview && (
           <div data-ds-ui={colorSwitch ? '' : undefined} className="float-panel map-legend" aria-label="Colour legend">
             {colorSwitch}
             <div className="legend-title">

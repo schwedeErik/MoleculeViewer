@@ -292,7 +292,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("map", type=Path, help="map folder with ranked/ or shuffled/, and embeddings/ or smiles/")
     ap.add_argument("--dims", type=int, default=256, help="numbers kept of an embedding")
     ap.add_argument("--cap", type=int, default=1000, help="molecules per file")
-    ap.add_argument("--rows", type=int, help="only the first rows of the ranked order")
+    ap.add_argument("--rows", type=int, help="only the first rows of the ranked order (of the only order, without ranked/)")
     ap.add_argument("--sample-chunks", type=int, default=24, help="embedding chunks used to fit the PCA")
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2), help="processes for fingerprints")
     args = ap.parse_args(argv)
@@ -303,10 +303,9 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"no ranked/ or shuffled/ tiles in {args.map}")
     total = len(next(iter(orders.values()))[1])
     if args.rows and args.rows < total:
-        if "ranked" not in orders:
-            raise SystemExit("--rows needs ranked/ tiles")
-        xy, rank = orders["ranked"]
-        orders = {"ranked": (xy[: args.rows], rank[: args.rows])}
+        order = "ranked" if "ranked" in orders else "shuffled"
+        xy, rank = orders[order]
+        orders = {order: (xy[: args.rows], rank[: args.rows])}
     if (args.map / "embeddings").exists():
         emb = Embeddings(args.map / "embeddings")
         codes, kept = encode_vectors(emb, args.dims, args.sample_chunks)

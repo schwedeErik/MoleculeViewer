@@ -58,7 +58,7 @@ function ordersLabel(orders: DatasetInfo['deepscatter_orders']): string {
   const o = orders ?? [];
   if (o.includes('ranked') && o.includes('shuffled')) return 'Ranked and shuffled load order';
   if (o.includes('ranked')) return 'Ranked load order';
-  if (o.includes('shuffled')) return 'Shuffled load order';
+  if (o.includes('shuffled')) return 'Random load order, no ranking';
   return 'Map tiles not built yet';
 }
 
